@@ -148,6 +148,49 @@ export function missingCardFields(card: Pick<BoardCard, 'status' | 'summary' | '
 }
 
 /**
+ * Parse a timestamp field that may have been written as a string (ISO 8601 etc.)
+ * into epoch milliseconds. Numbers pass through; unparseable values stay undefined
+ * so {@link isBoardCard} still rejects them (fail-closed).
+ * @param value - a card's `createdAt`/`updatedAt` candidate.
+ * @returns epoch ms when the value is a finite number or a parseable date string, otherwise `undefined`.
+ */
+function epochOf(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value !== 'string' || value.trim() === '') return undefined
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+/**
+ * Normalize timestamp fields a hand-edited or migrated KANBAN.json may carry as
+ * strings. **Only** `createdAt`/`updatedAt` are touched: one such card used to reject
+ * the whole board (2026-11-28, workspace "Structo"), because {@link isBoardData}
+ * requires numbers for every card. Every other shape violation still fails loud.
+ * Works for both `{ version, cards }` and `{ version, archived }` documents.
+ * @param value - the parsed JSON value.
+ * @returns the same document with parseable timestamp strings replaced by epoch ms.
+ */
+export function normalizeBoardTimestamps(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
+  const doc = { ...(value as Record<string, unknown>) }
+  const normalizeCard = (card: unknown): unknown => {
+    if (typeof card !== 'object' || card === null || Array.isArray(card)) return card
+    const record = card as Record<string, unknown>
+    const createdAt = epochOf(record.createdAt)
+    const updatedAt = epochOf(record.updatedAt)
+    if (createdAt === undefined && updatedAt === undefined) return card
+    return {
+      ...record,
+      ...(createdAt === undefined ? {} : { createdAt }),
+      ...(updatedAt === undefined ? {} : { updatedAt }),
+    }
+  }
+  if (Array.isArray(doc.cards)) doc.cards = doc.cards.map(normalizeCard)
+  if (Array.isArray(doc.archived)) doc.archived = doc.archived.map(normalizeCard)
+  return doc
+}
+
+/**
  * Read the board document for one workspace. A missing file yields the empty
  * board; a structurally invalid document throws (never silently repaired, so a
  * hand-edited KANBAN.json that breaks shape fails loud instead of losing data).
@@ -165,7 +208,7 @@ export async function readBoard(cwd: string): Promise<BoardData> {
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    parsed = normalizeBoardTimestamps(JSON.parse(raw))
   } catch (error) {
     throw new Error(`kanban: ${path} is not valid JSON: ${(error as Error).message}`)
   }
@@ -193,7 +236,7 @@ export function readBoardSync(cwd: string): BoardData {
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    parsed = normalizeBoardTimestamps(JSON.parse(raw))
   } catch (error) {
     throw new Error(`kanban: ${path} is not valid JSON: ${(error as Error).message}`)
   }
@@ -265,7 +308,7 @@ export async function archiveExcessDone(cwd: string, board: BoardData): Promise<
   if (raw !== undefined) {
     let parsed: unknown
     try {
-      parsed = JSON.parse(raw)
+      parsed = normalizeBoardTimestamps(JSON.parse(raw))
     } catch (error) {
       throw new Error(`kanban: archive ${path} is not valid JSON (${(error as Error).message}); refusing to overwrite it`)
     }

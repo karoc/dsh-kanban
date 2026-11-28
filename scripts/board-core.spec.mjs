@@ -64,6 +64,79 @@ test('readBoard fails loud on invalid JSON', async () => {
   await rm(ws, { recursive: true, force: true })
 })
 
+test('readBoard normalizes ISO string timestamps instead of rejecting the whole board', async () => {
+  const ws = await freshWorkspace()
+  const { writeFile } = await import('node:fs/promises')
+  const iso = '2026-11-17T02:00:12.737Z'
+  await writeFile(join(ws, 'KANBAN.json'), JSON.stringify({
+    version: 1,
+    cards: [
+      { id: 'card-good', title: '正常卡', status: 'todo', tags: [], createdAt: 1795000000000, updatedAt: 1795000000000 },
+      { id: 'card-iso', title: 'ISO 时间戳卡', status: 'todo', tags: [], createdAt: iso, updatedAt: iso },
+    ],
+  }), 'utf8')
+  const board = await readBoard(ws)
+  assert.equal(board.cards.length, 2)
+  const card = board.cards.find(c => c.id === 'card-iso')
+  assert.equal(typeof card.createdAt, 'number')
+  assert.equal(typeof card.updatedAt, 'number')
+  assert.equal(card.createdAt, Date.parse(iso))
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('readBoard accepts a string on only one timestamp field', async () => {
+  const ws = await freshWorkspace()
+  const { writeFile } = await import('node:fs/promises')
+  const iso = '2026-11-17T02:00:12.737Z'
+  await writeFile(join(ws, 'KANBAN.json'), JSON.stringify({
+    version: 1,
+    cards: [{ id: 'card-1', title: '单字段', status: 'todo', tags: [], createdAt: 1795000000000, updatedAt: iso }],
+  }), 'utf8')
+  const board = await readBoard(ws)
+  assert.equal(board.cards[0].createdAt, 1795000000000)
+  assert.equal(board.cards[0].updatedAt, Date.parse(iso))
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('readBoard still rejects a card with an invalid status (normalization is timestamps-only)', async () => {
+  const ws = await freshWorkspace()
+  const { writeFile } = await import('node:fs/promises')
+  await writeFile(join(ws, 'KANBAN.json'), JSON.stringify({
+    version: 1,
+    cards: [{ id: 'card-bad', title: '坏状态', status: 'bogus', tags: [], createdAt: '2026-11-17T02:00:12.737Z', updatedAt: 1795000000000 }],
+  }), 'utf8')
+  await assert.rejects(() => readBoard(ws), /does not match the KANBAN\.json shape/)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('readBoard still rejects an unparseable timestamp string', async () => {
+  const ws = await freshWorkspace()
+  const { writeFile } = await import('node:fs/promises')
+  await writeFile(join(ws, 'KANBAN.json'), JSON.stringify({
+    version: 1,
+    cards: [{ id: 'card-bad', title: '坏时间', status: 'todo', tags: [], createdAt: 'not-a-date', updatedAt: 1795000000000 }],
+  }), 'utf8')
+  await assert.rejects(() => readBoard(ws), /does not match the KANBAN\.json shape/)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('archiveExcessDone normalizes string timestamps already in archive.json', async () => {
+  const ws = await freshWorkspace()
+  const { MAX_DONE_CARDS, archivePath } = await import('../src/board-core.ts')
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const iso = '2026-11-17T02:00:12.737Z'
+  await mkdir(join(ws, '.agents', 'notes'), { recursive: true })
+  await writeFile(archivePath(ws), JSON.stringify({ version: 1, archived: [
+    { id: 'card-old-iso', title: '旧 ISO 卡', status: 'done', tags: [], createdAt: iso, updatedAt: iso },
+  ] }), 'utf8')
+  for (let i = 0; i < MAX_DONE_CARDS + 1; i++) await add(ws, { title: `done-${i}`, status: 'done' })
+  const raw = JSON.parse(await readFile(archivePath(ws), 'utf8'))
+  const old = raw.archived.find(c => c.id === 'card-old-iso')
+  assert.equal(typeof old.createdAt, 'number')
+  assert.equal(old.createdAt, Date.parse(iso))
+  await rm(ws, { recursive: true, force: true })
+})
+
 test('addCard writes the card and persists to disk with version 1', async () => {
   const ws = await freshWorkspace()
   const view = await add(ws, { title: '实现看板', description: '跨会话', tags: ['dsh'] })

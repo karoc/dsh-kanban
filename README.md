@@ -229,7 +229,7 @@ shipped, not part of the user-facing `test` chain).
 }
 ```
 
-The file shape is validated: a missing file reads as an empty board; a structurally broken file fails loud instead of being silently repaired (so a hand edit gone wrong never loses data quietly).
+The file shape is validated: a missing file reads as an empty board; a structurally broken file fails loud instead of being silently repaired (so a hand edit gone wrong never loses data quietly). **Timestamps are tolerated as strings (since 0.2.15)**: `createdAt`/`updatedAt` written as ISO 8601 (or any `Date.parse`-able string) are normalized to epoch milliseconds before validation; writes are always numeric. Every other shape violation still fails closed.
 
 ## Install
 

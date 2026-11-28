@@ -5,6 +5,17 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.15] - 2026-11-29
+
+### Fixed
+
+- **One card with string timestamps no longer rejects the whole board.** A hand-edited or
+  migrated `KANBAN.json` whose `createdAt`/`updatedAt` are ISO strings used to fail the shape
+  guard for the entire document (read, mutation, and archive paths alike). `readBoard` and
+  `readBoardSync` now normalize parseable timestamp strings to epoch milliseconds before the
+  strict shape check, and the archive reader does the same for `archive.json`. Writes remain
+  numeric; every other malformed field still fails closed.
+
 ## [0.2.14] - 2026-11-17
 
 This is the first version published since **0.2.10**: the 0.2.11–0.2.13 entries
