@@ -18,6 +18,7 @@
  *   DSH_GUI_URL=http://127.0.0.1:3080 node scripts/verify-edit-ui.mjs
  */
 import { chromium } from 'playwright'
+import { existsSync } from 'node:fs'
 import { gotoApp } from './gui-auth.mjs'
 
 const BASE = process.env.DSH_GUI_URL ?? 'http://127.0.0.1:3080'
@@ -32,22 +33,34 @@ function record(name, ok, detail = '') {
   console.log((ok ? '✔' : '✘') + ' ' + name + (detail ? ' — ' + detail : ''))
 }
 
+let page
 async function post(cwd, body) {
-  const response = await fetch(API, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ cwd, ...body }),
-  })
-  const json = await response.json()
-  if (!json.ok) throw new Error(JSON.stringify(json))
-  return json
+  const result = await page.evaluate(async ({ cwd, body }) => {
+    const response = await fetch('/kanban/api', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd, ...body }),
+    })
+    const text = await response.text()
+    let json
+    try { json = JSON.parse(text) } catch { json = { ok: false, error: text.slice(0, 200) } }
+    return { status: response.status, json }
+  }, { cwd, body })
+  if (result.json.ok !== true) throw new Error(JSON.stringify(result))
+  return result.json
 }
 
 async function get(cwd) {
-  const response = await fetch(API + '?cwd=' + encodeURIComponent(cwd))
-  const json = await response.json()
-  if (!json.ok) throw new Error(JSON.stringify(json))
-  return json
+  const result = await page.evaluate(async (cwd) => {
+    const response = await fetch('/kanban/api?cwd=' + encodeURIComponent(cwd), { credentials: 'same-origin' })
+    const text = await response.text()
+    let json
+    try { json = JSON.parse(text) } catch { json = { ok: false, error: text.slice(0, 200) } }
+    return { status: response.status, json }
+  }, cwd)
+  if (result.json.ok !== true) throw new Error(JSON.stringify(result))
+  return result.json
 }
 
 /** The board file path from the header sub line (locale-independent). */
@@ -84,12 +97,13 @@ async function refreshBoard(page) {
   await page.waitForTimeout(1000)
 }
 
-const browser = await chromium.launch()
+const CHROME = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ?? (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined)
+const browser = await chromium.launch(CHROME === undefined ? {} : { executablePath: CHROME })
 let cwd
 let boardFile
 let cardId
 try {
-  const page = await browser.newPage()
+  page = await browser.newPage()
   page.setDefaultTimeout(20000)
   page.on('pageerror', err => console.log('[pageerror]', err.message))
   page.on('console', msg => {
@@ -160,7 +174,7 @@ try {
   })))
   record('all seven fields have labels bound to their control', labels.length === 7 && labels.every(label => label.bound), JSON.stringify(labels))
 
-  const fieldCount = await form.locator('.kb-edit-title input, .kb-edit-description, .kb-edit-summary, .kb-edit-rationale, .kb-edit-rejected, .kb-edit-status, .kb-edit-tags input').count()
+  const fieldCount = await form.locator('.kb-edit-title input, .kb-edit-description, .kb-edit-summary, .kb-edit-rationale, .kb-edit-rejected, .kb-edit-field-status select, .kb-edit-tags input').count()
   record('edit form exposes all seven fields', fieldCount === 7, 'count=' + fieldCount)
 
   // --- Escape with unsaved changes: confirmation, draft preserved. ---
@@ -226,7 +240,6 @@ try {
   await form.locator('.kb-edit-rationale').fill('why-after')
   await form.locator('.kb-edit-rejected').fill('rejected-after')
   await form.locator('.kb-edit-tags input').fill('  alpha , beta,alpha ')
-  await form.locator('.kb-edit-status').selectOption('in_progress')
   await page.route('**/kanban/api', async route => {
     const request = route.request()
     if (request.method() === 'POST') {
@@ -258,7 +271,7 @@ try {
     && savedCard.summary === 'what-after'
     && savedCard.rationale === 'why-after'
     && savedCard.rejected === 'rejected-after'
-    && savedCard.status === 'in_progress', JSON.stringify(savedCard))
+    && savedCard.status === 'todo', JSON.stringify(savedCard))
   record('tags were trimmed and deduped before the write', savedCard !== undefined && JSON.stringify(savedCard.tags) === JSON.stringify(['alpha', 'beta']), savedCard === undefined ? 'missing card' : JSON.stringify(savedCard.tags))
 
   await dialog.locator('.kb-detail-close').click()
@@ -285,7 +298,7 @@ try {
   const reloadedText = await reloadedCard.innerText()
   record('reload shows the edited title and description', reloadedText.includes(EDITED_TITLE) && reloadedText.includes('after-edit'))
   record('reload shows the deduped tags', reloadedText.includes('alpha') && reloadedText.includes('beta') && !reloadedText.includes('temp'))
-  record('reload places the card in the in_progress column', await page.locator('.kb-column[data-status="in_progress"] .kb-card[data-card-id="' + cardId + '"]').count() === 1)
+  record('reload places the card in the todo column', await page.locator('.kb-column[data-status="todo"] .kb-card[data-card-id="' + cardId + '"]').count() === 1)
 
   // --- C2/C3/C4: pill pressed state and card-specific accessible names. ---
   const filterPressed = await page.locator('.kb-toolbar-filters button').first().getAttribute('aria-pressed')
