@@ -111,7 +111,8 @@
 - **详情弹窗**：点击卡片的标题 + 三个"什么"区域（含描述）打开详情 Modal，完整内容按区块排版（图标 + 标签 + 保留换行的全文），并附状态、标签、来源会话与创建/更新时间，阅读友好；
 - 底部新增表单：标题 + 三个"什么"输入框（一行三列）；
 - **静默自动刷新**：打开期间每 15s 静默刷新一次——按内容签名做 diff，内容未变时**完全不触碰卡片 DOM**，因此**不会打断阅读、不会丢失滚动位置**；标题下会显示"自动更新于 HH:mm:ss"表明刷新在运行；失败时保留当前视图、不闪错误。
-- 页面通过 Host 端 `webServer` 注册的 `/kanban/api`、`/kanban/counts` 路由读写数据（GET 读、POST 增删改），不依赖 dsh 内置 RPC，官方升级不影响。
+- 页面通过 Host 端 `webServer` 注册的 `/kanban/api`、`/kanban/counts` 路由读写数据（GET 读、POST 增删改），不依赖 dsh 内置 RPC，官方升级不影响；
+- Host 端也暴露**归档区**（超出 100 张而移入 `.agents/notes/archive.json` 的 done 卡）：`GET /kanban/archive?cwd=` 返回 `{ path, archived, count }`；`POST /kanban/archive` 可编辑**单张归档卡**的标题/描述/做了什么/为什么/放弃了什么/标签。`status`、`id`、`createdAt` 不可改，写入与实时看板共用 `KANBAN.json.lock` 并原子写；归档文件损坏时 fail loud、绝不覆盖，编辑也绝不删卡或移卡。
 - `/kanban/*` 路由由**宿主自己的信任检查**把关：DSH ≤ 0.1.x 上插件询问 `Connection.requestRejection`（Host/Origin/浏览器认证）；DSH 0.2.x 移除了该方法后，由 `webServer` 在分发前按路由默认的 `auth: 'required'` 策略拦下未认证请求，并把已准入的 Peer 交给 handler；**既无围栏也无 Peer 时一律拒绝（401），不读板**。不可信请求在任何文件操作之前就得到 401/403，`cwd` 必须是已存在的绝对目录（路由不会创建目录），POST 必须是 `application/json`。模型工具不受影响——它们在已认证会话内运行。
 
 ### 数据文件
@@ -213,7 +214,7 @@ package.json          # dsh.bundle（patch）+ dsh.client（web）+ exports["./c
 tsdown.config.ts      # 自包含构建：node 半区 + 模块表客户端 bundle
 src/board-core.ts     # KANBAN.json 领域：读写、校验、卡片 CRUD、
                       #   missingCardFields 完整度规则（全表面共享）
-src/index.ts          # Host 半区：4 个模型工具 + /kanban/api webServer 路由
+src/index.ts          # Host 半区：4 个模型工具 + /kanban/* webServer 路由
 src/client/index.ts   # client apply：注册全局面板（侧边栏图标 + 'main' 占位）
 src/client/BoardPage.tsx   # 三列看板页组件（含缺字段提示行）
 src/client/board-view.ts   # 纯函数：排序 / 搜索 / 过滤 / 已完成列窗口（有单测）

@@ -36,3 +36,10 @@ when a title disappears, so a guarantee cannot be quietly dropped.
 | G26 | `/kanban/*` 路由在 **DSH 0.2.x**（`Connection.requestRejection` 已移除）上照常工作，不再 400 空响应 | `kanban routes answer on a DSH 0.2.x host that removed Connection.requestRejection` |
 | G27 | 既无 Peer 也无 Connection 围栏时路由**fail closed**（401，绝不读板） | `an unauthenticated request with no Peer and no fence fails closed` |
 | G28 | DSH 0.1.x 的 Connection 围栏**保留**（不可信请求仍 403） | `a DSH 0.1.x host keeps the Connection trust fence (403 for an untrusted request)` |
+| G29 | 损坏的归档文件（坏 JSON）在读取/编辑时 **fail loud 且绝不覆盖** | `readArchive fails loud on invalid JSON and leaves the archive untouched` |
+| G30 | 无法识别的归档文档形状**绝不静默修复或覆盖** | `readArchive fails loud on an unrecognized archive shape and never repairs it` |
+| G31 | 归档卡编辑**只改目标卡**，其余归档卡内容不变（时间戳按既有规则归一为数字） | `updateArchivedCard changes only the target card and preserves every other card` |
+| G32 | 归档卡编辑**不得修改 status/id/createdAt**（updatedAt 由编辑自身更新） | `updateArchivedCard rejects status, id and createdAt changes` |
+| G33 | 归档写入与实时看板**共用同一把锁**（并发编辑不丢更新） | `updateArchivedCard waits for the live board lock before writing` |
+| G34 | 归档卡编辑**永不删卡、不重新归档、不写 KANBAN.json** | `updateArchivedCard never deletes cards, never re-archives and never writes KANBAN.json` |
+| G35 | 归档卡编辑拒绝空标题，且失败时归档不变 | `updateArchivedCard rejects an empty title and leaves the archive untouched` |

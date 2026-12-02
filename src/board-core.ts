@@ -246,13 +246,21 @@ export function readBoardSync(cwd: string): BoardData {
   return parsed
 }
 
-/** Atomically write the board document (tmp + rename). */
-async function writeBoard(cwd: string, board: BoardData): Promise<void> {
-  const path = boardPath(cwd)
+/**
+ * Atomically write one JSON document (temp file + rename). Shared by the live
+ * board and the archive: both are read-modify-write files under the workspace,
+ * and a torn write would lose the other writer's change.
+ */
+async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
-  await writeFile(tmp, JSON.stringify(board, null, 2) + '\n', 'utf8')
+  await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8')
   await renameWithRetry(tmp, path)
+}
+
+/** Atomically write the board document (tmp + rename). */
+async function writeBoard(cwd: string, board: BoardData): Promise<void> {
+  await writeJsonAtomic(boardPath(cwd), board)
 }
 
 /**
@@ -297,36 +305,192 @@ export async function archiveExcessDone(cwd: string, board: BoardData): Promise<
   const ids = new Set(toArchive.map(card => card.id))
   board.cards = board.cards.filter(card => !ids.has(card.id))
   const path = archivePath(cwd)
-  await mkdir(dirname(path), { recursive: true })
-  let existing: BoardCard[] = []
-  let raw: string | undefined
-  try {
-    raw = await readFile(path, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-  if (raw !== undefined) {
-    let parsed: unknown
-    try {
-      parsed = normalizeBoardTimestamps(JSON.parse(raw))
-    } catch (error) {
-      throw new Error(`kanban: archive ${path} is not valid JSON (${(error as Error).message}); refusing to overwrite it`)
-    }
-    const archive = parsed as { version?: unknown; archived?: unknown }
-    if (archive.version !== 1 || !Array.isArray(archive.archived) || !archive.archived.every(isBoardCard)) {
-      throw new Error(`kanban: archive ${path} is not a recognized {version:1, archived:[…]} document; refusing to overwrite it`)
-    }
-    existing = archive.archived
-  }
+  const existing: BoardCard[] = (await readArchiveDocument(cwd)).archived
   // Dedupe by id: an archive-first crash (archive written, board not yet)
   // must not append the same card twice on the next mutation.
   const known = new Set(existing.map(card => card.id))
   const appended = toArchive.filter(card => !known.has(card.id))
   existing.push(...appended)
-  const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
-  await writeFile(tmp, JSON.stringify({ version: 1, archived: existing }, null, 2) + '\n', 'utf8')
-  await renameWithRetry(tmp, path)
+  await writeJsonAtomic(path, { version: 1, archived: existing })
   return { count: appended.length, path }
+}
+
+/**
+ * A read-only view of one workspace's archive document. Mirrors
+ * `.agents/notes/archive.json` (`{ version: 1, archived: [...] }`); the live
+ * board's own `BoardView` stays separate because an archive card is historical
+ * and has no counts by status.
+ */
+export interface ArchiveView {
+  /** Absolute path of the `.agents/notes/archive.json` document. */
+  path: string
+  /** Every archived card, insertion order. */
+  archived: readonly BoardCard[]
+  /** Number of archived cards. */
+  count: number
+}
+
+/** The durable archive document. */
+interface ArchiveData {
+  version: 1
+  archived: BoardCard[]
+}
+
+/**
+ * Read and validate the archive document. A missing file yields an empty
+ * archive; invalid JSON or an unrecognized shape throws instead of being
+ * repaired — the archive is user data, and silently rewriting a file we did
+ * not understand is how cards get lost.
+ *
+ * Timestamps are normalized exactly like the live board's (parseable ISO
+ * strings become epoch ms; every other shape violation still fails closed).
+ * @param cwd - absolute workspace root.
+ * @returns the archive document.
+ */
+async function readArchiveDocument(cwd: string): Promise<ArchiveData> {
+  const path = archivePath(cwd)
+  let raw: string
+  try {
+    raw = await readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, archived: [] }
+    throw error
+  }
+  let parsed: unknown
+  try {
+    parsed = normalizeBoardTimestamps(JSON.parse(raw))
+  } catch (error) {
+    throw new Error(`kanban: archive ${path} is not valid JSON (${(error as Error).message}); refusing to overwrite it`)
+  }
+  const archive = parsed as { version?: unknown; archived?: unknown }
+  if (typeof parsed !== 'object' || parsed === null || archive.version !== 1
+    || !Array.isArray(archive.archived) || !archive.archived.every(isBoardCard)) {
+    throw new Error(`kanban: archive ${path} is not a recognized {version:1, archived:[…]} document; refusing to overwrite it`)
+  }
+  return { version: 1, archived: archive.archived as BoardCard[] }
+}
+
+/** Build a detached {@link ArchiveView} from a document. */
+function archiveViewOf(cwd: string, archive: ArchiveData): ArchiveView {
+  return { path: archivePath(cwd), archived: archive.archived, count: archive.archived.length }
+}
+
+/**
+ * Read one workspace's archive (done cards moved out of the live board).
+ * A missing file yields the empty view; a broken document fails loud and is
+ * never rewritten.
+ *
+ * Reads do not take the board lock: every writer commits with an atomic
+ * temp-file + rename, so a reader always sees one complete document.
+ * @param cwd - absolute workspace root.
+ * @returns the archive view.
+ */
+export async function readArchive(cwd: string): Promise<ArchiveView> {
+  return archiveViewOf(cwd, await readArchiveDocument(cwd))
+}
+
+/**
+ * Fields a caller may change on an archived card. Deliberately narrower than
+ * {@link UpdateCardInput}: no status, no id, no timestamps.
+ */
+export interface UpdateArchivedCardInput {
+  /** Non-empty trimmed title. */
+  title?: string
+  description?: string
+  summary?: string
+  rationale?: string
+  rejected?: string
+  tags?: string[]
+}
+
+/** The editable keys of an archive card; every other key is rejected. */
+const ARCHIVED_CARD_FIELDS: readonly string[] = ['title', 'description', 'summary', 'rationale', 'rejected', 'tags']
+
+/** One archive mutation's outcome: the fresh archive plus the card it touched. */
+export interface ArchiveMutation {
+  /** The fresh archive view (what the Web route returns). */
+  view: ArchiveView
+  /** The updated archived card. */
+  card: BoardCard
+}
+
+/**
+ * Validate an archive edit before any file work. `status`, `id`, `createdAt`
+ * and `updatedAt` are structurally out of reach: an archived card is read-only
+ * history except for its prose and tags, and `updatedAt` is the edit stamp the
+ * mutation writes itself. Unknown keys are rejected too (with a specific error
+ * for the forbidden ones) so a caller that meant to change status gets a loud
+ * error instead of a no-op.
+ */
+function assertArchivedCardInput(input: UpdateArchivedCardInput): void {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new TypeError('kanban: archived card update requires a field object')
+  }
+  const record = input as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (ARCHIVED_CARD_FIELDS.includes(key)) continue
+    if (key === 'status' || key === 'id' || key === 'createdAt' || key === 'updatedAt') {
+      throw new TypeError(`kanban: archived card update cannot change ${key}`)
+    }
+    throw new TypeError(`kanban: archived card update does not accept field ${JSON.stringify(key)}`)
+  }
+  if (record.title !== undefined && typeof record.title !== 'string') {
+    throw new TypeError('kanban: archived card title must be a string')
+  }
+  for (const field of ['description', 'summary', 'rationale', 'rejected'] as const) {
+    if (record[field] !== undefined && typeof record[field] !== 'string') {
+      throw new TypeError(`kanban: archived card ${field} must be a string`)
+    }
+  }
+  if (record.tags !== undefined && (!Array.isArray(record.tags) || record.tags.some(tag => typeof tag !== 'string'))) {
+    throw new TypeError('kanban: tags must be an array of strings')
+  }
+  if (input.title !== undefined && input.title.trim() === '') {
+    throw new TypeError('kanban: archived card title must be a non-empty string')
+  }
+}
+
+/**
+ * Edit one archived card in place: title, description, summary, rationale,
+ * rejected and tags only. `status`, `id` and `createdAt` are immutable (the
+ * card stays the done-history record it was), `updatedAt` is bumped, and every
+ * other archived card is kept exactly as it was.
+ *
+ * The write takes the SAME advisory lock as the live board
+ * (`KANBAN.json.lock` — one workspace, one mutation at a time) and commits with
+ * a temp-file + rename. It does NOT call {@link archiveExcessDone}: editing the
+ * archive must never move cards between the board and the archive, and it never
+ * removes a card.
+ * @param cwd - absolute workspace root.
+ * @param id - exact archived card id.
+ * @param input - the editable fields.
+ * @returns the fresh archive view plus the updated card.
+ */
+export async function updateArchivedCard(cwd: string, id: string, input: UpdateArchivedCardInput): Promise<ArchiveMutation> {
+  if (id === '' || id.trim() !== id) throw new TypeError('kanban: archived card id must be a non-empty, untrimmed string')
+  assertArchivedCardInput(input)
+  if (input.title === undefined && input.description === undefined
+    && input.summary === undefined && input.rationale === undefined
+    && input.rejected === undefined && input.tags === undefined) {
+    throw new TypeError('kanban: archived card update requires at least one field')
+  }
+  return await withBoardLock(cwd, async () => {
+    const archive = await readArchiveDocument(cwd)
+    const card = archive.archived.find(candidate => candidate.id === id)
+    if (card === undefined) throw new Error(`kanban: no archived card with id ${JSON.stringify(id)}`)
+    if (input.title !== undefined) card.title = input.title.trim()
+    for (const field of ['description', 'summary', 'rationale', 'rejected'] as const) {
+      const value = input[field]
+      if (value === undefined) continue
+      const trimmed = value.trim()
+      if (trimmed === '') delete card[field]
+      else card[field] = trimmed
+    }
+    if (input.tags !== undefined) card.tags = normalizeTags(input.tags)
+    card.updatedAt = Date.now()
+    await writeJsonAtomic(archivePath(cwd), archive)
+    return { view: archiveViewOf(cwd, archive), card }
+  })
 }
 
 /** Board counts by status (the UI's column headers). */

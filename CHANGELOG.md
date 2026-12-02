@@ -5,6 +5,29 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Archived cards can be read and edited without touching the live board.**
+  `.agents/notes/archive.json` now has `readArchive()` / `updateArchivedCard()`
+  in `src/board-core.ts` plus two host routes: `GET /kanban/archive?cwd=`
+  returns `{ ok, path, archived, count }` (an empty view when the file is
+  missing), and `POST /kanban/archive` with `{ cwd, op: 'update', id, ... }`
+  edits **one** archived card's title, description, summary, rationale,
+  rejected and tags. `status`, `id` and `createdAt` are immutable and
+  `updatedAt` is bumped; every other archived card keeps its content (the
+  same timestamp-string normalization the live board already applies is the
+  only representation change). The edit takes the SAME `KANBAN.json.lock` as
+  the live board, commits
+  with a temp-file + rename, never calls `archiveExcessDone`, and never deletes
+  or moves a card. A missing archive reads as empty; invalid JSON or an
+  unrecognized shape fails loud and is never overwritten. The routes reuse the
+  existing trust fence, `application/json` requirement, existing-absolute-`cwd`
+  check and 256 KiB body limit (401/403/405/413/415 are pinned in
+  `scripts/routes.spec.mjs`). The model-facing tool schemas are unchanged; this
+  is the host/Web repair surface only.
+
 ## [0.2.15] - 2026-11-29
 
 ### Fixed
