@@ -130,6 +130,42 @@ test('background polling is paused while a card edit is open', () => {
   assert.ok(page.includes('return () => onEditingChange(false)'))
 })
 
+test('the live detail is owned by the page so a status change keeps it mounted', () => {
+  const page = boardPageSource()
+  // Page state, not Card state: a status change moves the card to another
+  // column section, which unmounts that Card (and a Card-owned dialog with it).
+  assert.ok(
+    page.includes("const [detail, setDetail] = useState<{ id: string; editing: boolean } | undefined>(undefined)"),
+    'the open live detail must be page state',
+  )
+  assert.ok(
+    page.includes('const liveDetailCard = detail === undefined'),
+    'the page must derive the open live detail from page state',
+  )
+  assert.ok(
+    page.includes('cards.find(card => card.id === detail.id)'),
+    'the page must resolve the open detail by id from the current board',
+  )
+  assert.ok(page.includes('setDetail({ id: card.id, editing: false })'))
+  assert.ok(page.includes('onOpenDetail={openDetail}'))
+  // Card renders no detail of its own...
+  const cardStart = page.indexOf('const Card = memo(function Card(')
+  const cardEnd = page.indexOf('/** Shared detail-dialog props', cardStart)
+  assert.ok(cardStart >= 0 && cardEnd > cardStart, 'the Card component must sit before the shared detail props')
+  assert.ok(
+    !page.slice(cardStart, cardEnd).includes('<CardDetail'),
+    'Card must not own a detail dialog: a column move would unmount it',
+  )
+  // ...and exactly two dialogs exist: the page-owned live detail and the
+  // archive detail. A third means a Card brought its own back.
+  assert.equal(page.split('<CardDetail').length - 1, 2, 'only the page-owned live detail and the archive detail may render')
+  assert.ok(page.includes('card={liveDetailCard}'))
+  assert.ok(page.includes('initialEditing={detail.editing}'))
+  // A workspace switch must drop the old board's detail instead of showing a
+  // card from a board it no longer belongs to.
+  assert.ok(page.includes('setDetail(undefined)'))
+})
+
 test('a stale workspace save response never paints the new board', () => {
   const page = boardPageSource()
   const start = page.indexOf('const saveCardEdit')

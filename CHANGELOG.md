@@ -5,6 +5,48 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.17] - 2026-12-03
+
+### Fixed
+
+- **An empty archive is announced once, not twice.** The archive dialog now
+  routes paging, the empty archive, and an empty filter result through ONE
+  mounted polite live region; the visible empty/no-match hints keep their
+  distinct copy but are no longer separate live regions. A screen reader no
+  longer hears "showing 0" and "no archived cards" as two announcements for
+  the same moment. `archive-ui.spec` pins the uniqueness and
+  `scripts/test-negative-controls.mjs` restores the second region to prove the
+  assertion turns red.
+- **A status change no longer closes the open card detail.** The live-board
+  detail dialog is now owned by the board page (state `{ id, editing }`,
+  resolved by id from the current cards) and rendered once outside the column
+  subtrees. Editing a card's status moves the card to another column but keeps
+  the dialog — and any in-place edit state — mounted; after the save, focus
+  returns to Edit. The 15s poll pause, failed-save draft retention, and
+  aria-live announcements are unchanged. `card-edit.spec` pins the page
+  ownership, and the negative-control harness reverts it to prove the pin goes
+  red.
+
+### Changed
+
+- **The GUI edit acceptance runs in a throwaway fixture workspace.**
+  `scripts/verify-edit-ui.mjs` registers a temp workspace through DSH's public
+  `workspace/create` API, switches the board to it through the normal picker,
+  and refuses to seed anything unless the board file the host reports is that
+  fixture's `KANBAN.json` (`assertFixtureBoard`). It deletes the Workspace and
+  the directory in `finally`, even on failure, and never touches the real
+  `KANBAN.json`; a missing `.kanban-edit-ui-fixture` marker makes the
+  `DSH_EDIT_TEST_CWD` override refuse before a browser launches. The shared GUI
+  helper now detects the DSH 0.2.x anonymous login document (HTTP 401 at `/`)
+  and performs the launch-token handshake, which the old
+  "authentication required" text check missed.
+- **The negative-control harness grows to 15 scenarios**: the page-owned detail
+  (reverted → static status pin red), the duplicate empty-archive announcement
+  (restored → uniqueness pin red), the silent-poll pause (removed → poll pin
+  red), and the edit verifier's fixture guard (removed → isolation pin red).
+  `scripts/edit-fixture.spec.mjs` adds three pins for the fixture guard, and
+  `docs/guarantees.md` records G36–G38.
+
 ## [0.2.16] - 2026-12-02
 
 ### Added

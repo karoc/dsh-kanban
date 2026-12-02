@@ -301,6 +301,31 @@ test('the archive lists with loading/empty/page live regions and a 20-card pager
   assert.ok(page.includes("t('archivePrevPage')") && page.includes("t('archiveNextPage')"))
 })
 
+test('the empty archive announces through exactly one live region', () => {
+  const page = boardPageSource()
+  // The loaded-result branch: loading and the fail-loud alert are separate
+  // states, so only this branch is on screen when an empty archive renders.
+  const start = page.indexOf('{!loading && error === undefined && view !== undefined && result !== undefined && (')
+  const end = page.indexOf('{detailCard !== undefined && detail !== undefined && (')
+  assert.ok(start >= 0 && end > start, 'the archive result branch must stay identifiable')
+  const content = page.slice(start, end)
+  // Paging, an empty archive, and an empty filter all share ONE mounted polite
+  // live region. Two simultaneous announcements ("showing 0" + "no archived
+  // cards") are exactly the 0.2.16 double-announcement this pins.
+  assert.equal((content.match(/role="status"/g) ?? []).length, 1, 'the loaded archive must render exactly one live region')
+  assert.equal((content.match(/aria-live=/g) ?? []).length, 1, 'the loaded archive must announce through exactly one live region')
+  assert.ok(
+    content.includes('view.count === 0') && content.includes("t('archiveEmpty')"),
+    'the single live region must carry the empty text',
+  )
+  // The visible empty/no-match hints keep their distinct copy but are NOT live
+  // regions (the announcement is the one region above).
+  assert.ok(content.includes('className="kb-empty kb-archive-empty"'))
+  assert.ok(content.includes('className="kb-empty kb-archive-nomatch"'))
+  assert.ok(!/className="kb-empty kb-archive-empty"[^>]*role=/.test(content))
+  assert.ok(!/className="kb-empty kb-archive-nomatch"[^>]*role=/.test(content))
+})
+
 test('archive actions carry the card title in their accessible names', () => {
   const page = boardPageSource()
   assert.ok(page.includes("t('archiveEditCard', { title: card.title })"))

@@ -1,31 +1,68 @@
 /**
- * GUI acceptance for the card detail editor (kanban 0.2.16 edit mode).
+ * GUI acceptance for the card detail editor (kanban 0.2.17 edit mode).
  *
  * Covers, against the live GUI: open detail -> Edit -> edit
  * title/description/what/why/rejected/status/tags -> a failed save keeps the
  * draft and announces the error -> an empty title shows the inline hint and is
  * rejected by the backend -> a successful save keeps the detail dialog open and
- * refreshes the board -> a full page reload shows the persisted values.
+ * refreshes the board -> a status change moves the card between columns WITHOUT
+ * closing the detail (focus returns to Edit) -> a full page reload shows the
+ * persisted values.
  *
- * SAFETY: this script only creates, edits, and deletes its OWN temporary card
- * (unique title/nonce per run, id captured from the add response). It never
- * deletes another card and never moves its card to done, so the archive path is
- * not exercised.
+ * FIXTURE ISOLATION (0.2.17): this script NEVER writes the workspace the GUI
+ * happened to have open. It creates a throwaway fixture directory, registers it
+ * through DSH's public workspace/create Remote API, switches the board to it via
+ * the normal workspace picker, and then refuses to seed anything unless the
+ * board file the host reports is exactly that fixture's KANBAN.json
+ * (`assertFixtureBoard`). The Workspace registration and the directory are
+ * removed in `finally`, even on failure. A real workspace has no
+ * `.kanban-edit-ui-fixture` marker, so the DSH_EDIT_TEST_CWD override refuses a
+ * non-fixture directory before a browser is launched.
  *
- * IMPORTANT: the 3080 GUI at the time this was written runs the installed
- * 0.2.15 bundle, which has no Edit button. Run this only after a dev/installed
- * build contains the change; on 0.2.15 it fails loud instead of passing:
+ * SAFETY: within the fixture this script only creates, edits, and deletes its
+ * OWN temporary card (unique title/nonce per run, id captured from the add
+ * response). It never deletes another card.
+ *
+ * Run against a dev/installed 0.2.17+ build:
  *   DSH_GUI_URL=http://127.0.0.1:3080 node scripts/verify-edit-ui.mjs
  */
 import { chromium } from 'playwright'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
 import { gotoApp } from './gui-auth.mjs'
+import {
+  assertFixtureBoard,
+  createWorkspace,
+  deleteWorkspace,
+  hostPathFor,
+  pickWorkspace,
+} from './gui-workspace.mjs'
 
 const BASE = process.env.DSH_GUI_URL ?? 'http://127.0.0.1:3080'
 const API = new URL(BASE).origin + '/kanban/api'
 const RUN = String(Date.now())
 const ORIGINAL_TITLE = '编辑验收临时卡 ' + RUN
 const EDITED_TITLE = '编辑验收已改 ' + RUN
+
+// Throwaway workspace: mkdtemp by default. A Windows-hosted GUI cannot see a
+// WSL /tmp path, so a prepared fixture (directory containing the marker, plus
+// DSH_EDIT_TEST_HOST_CWD) is accepted — but never an arbitrary directory: a
+// real workspace cannot hold the marker, and the script refuses before launch.
+const fixture = process.env.DSH_EDIT_TEST_CWD ?? mkdtempSync(join(tmpdir(), 'kanban-edit-self-'))
+const fixtureOwned = process.env.DSH_EDIT_TEST_CWD === undefined
+const hostFixture = process.env.DSH_EDIT_TEST_HOST_CWD ?? hostPathFor(fixture)
+const fixtureTitle = basename(fixture)
+const marker = join(fixture, '.kanban-edit-ui-fixture')
+if (!fixtureOwned) {
+  if (!existsSync(marker)) {
+    console.error('refusing to run: DSH_EDIT_TEST_CWD must name a throwaway directory containing .kanban-edit-ui-fixture — ' + fixture)
+    process.exit(1)
+  }
+} else {
+  mkdirSync(fixture, { recursive: true })
+  writeFileSync(marker, 'kanban edit UI fixture\n')
+}
 
 const results = []
 function record(name, ok, detail = '') {
@@ -74,11 +111,6 @@ function cwdOf(boardFile) {
   return boardFile.replace(/[/\\][^/\\]+$/, '')
 }
 
-/** The display title the workspace picker uses for a cwd (path basename). */
-function baseName(cwd) {
-  return cwd.split(/[/\\]/).filter(Boolean).pop() ?? cwd
-}
-
 /** Open the board panel from the sidebar if it is not already on stage. */
 async function openBoard(page) {
   const panel = page.locator('.kb-panel[data-testid="kanban-page"]').first()
@@ -98,11 +130,14 @@ async function refreshBoard(page) {
 }
 
 const CHROME = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ?? (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined)
-const browser = await chromium.launch(CHROME === undefined ? {} : { executablePath: CHROME })
+let browser
+let workspace
+let created = false
 let cwd
 let boardFile
 let cardId
 try {
+  browser = await chromium.launch(CHROME === undefined ? {} : { executablePath: CHROME })
   page = await browser.newPage()
   page.setDefaultTimeout(20000)
   page.on('pageerror', err => console.log('[pageerror]', err.message))
@@ -114,11 +149,23 @@ try {
   await page.waitForTimeout(4000)
   await openBoard(page)
 
+  // Register the throwaway workspace through DSH's public Remote API. The board
+  // page's own workspace list is refreshed by opening the picker below.
+  workspace = await createWorkspace(page, hostFixture)
+  created = true
+  record('fixture workspace registered through public workspace/create', true, workspace.workspaceId)
+  await page.waitForTimeout(1200)
+  await pickWorkspace(page, fixtureTitle)
+
   const header = await page.locator('.kb-header-sub').first().innerText()
   boardFile = boardPathOf(header)
-  cwd = boardFile === undefined ? undefined : cwdOf(boardFile)
-  record('board workspace resolved from the header', cwd !== undefined, header)
-  if (cwd === undefined) throw new Error('could not parse the board path from: ' + header)
+  record('board workspace resolved from the header', boardFile !== undefined, header)
+  if (boardFile === undefined) throw new Error('could not parse the board path from: ' + header)
+  // SAFETY GATE: no card write may happen until the host confirms the board is
+  // the fixture. A mis-resolved picker must abort, not edit the real workspace.
+  assertFixtureBoard(boardFile, hostFixture)
+  record('the board file is the fixture KANBAN.json (real workspace untouched)', true, boardFile)
+  cwd = cwdOf(boardFile)
 
   // Seed exactly one temporary card, and capture its id from the response.
   const added = await post(cwd, {
@@ -286,7 +333,7 @@ try {
   if (boardPathOf(reloadHeader) !== boardFile) {
     const picker = page.locator('.kb-workspace-picker').first()
     await picker.click()
-    const item = page.locator('[role="menuitem"]').filter({ hasText: baseName(cwd) }).first()
+    const item = page.locator('[role="menuitem"]').filter({ hasText: fixtureTitle }).first()
     await item.waitFor({ state: 'visible', timeout: 5000 })
     await item.click()
     await page.waitForTimeout(1500)
@@ -311,6 +358,27 @@ try {
   const statusName = await statusButton.getAttribute('aria-label')
   record('status button name contains the card title', (statusName ?? '').includes(EDITED_TITLE), String(statusName))
 
+  // --- D1 (0.2.17): a status change moves the card between column subtrees,
+  // but the page-owned detail dialog must stay mounted with focus returning to
+  // Edit. A Card-owned dialog unmounted here and silently closed. ---
+  await reloadedCard.locator('.kb-card-hit').click()
+  await dialog.waitFor({ state: 'visible', timeout: 5000 })
+  await dialog.locator('.kb-detail-edit').click()
+  await form.waitFor({ state: 'visible', timeout: 5000 })
+  await form.locator('.kb-edit-field-status select').selectOption('in_progress')
+  await saveButton.click()
+  await form.waitFor({ state: 'detached', timeout: 10000 })
+  await page.waitForTimeout(200)
+  record('a status change keeps the open detail mounted', await dialog.isVisible())
+  const editAfterMove = await page.evaluate(() => document.activeElement?.classList.contains('kb-detail-edit') === true)
+  record('focus returns to Edit after a status-change save', editAfterMove, await page.evaluate(() => document.activeElement?.className ?? ''))
+  record('the card moved to the in_progress column (detail still open)', await page.locator('.kb-column[data-status="in_progress"] .kb-card[data-card-id="' + cardId + '"]').count() === 1)
+  const moved = await get(cwd)
+  record('the status change persisted', moved.cards.find(candidate => candidate.id === cardId)?.status === 'in_progress')
+  await dialog.locator('.kb-detail-close').click()
+  await page.waitForTimeout(300)
+  record('the status-change detail closes on request', !(await dialog.isVisible().catch(() => false)))
+
   // --- C9: delete through the UI, then announce + restore focus. ---
   await trash.click()
   const confirmDialog = page.locator('[role="dialog"]').last()
@@ -326,7 +394,8 @@ try {
   console.error('edit-ui verification failed:', error)
   results.push({ name: 'run', ok: false, detail: error.message })
 } finally {
-  // Clean up ONLY the temporary card this run created.
+  // Clean up ONLY this run's fixture: its temporary card (if one survived),
+  // the Workspace registration, and the throwaway directory.
   if (cwd !== undefined && cardId !== undefined) {
     try {
       const before = await get(cwd)
@@ -337,7 +406,20 @@ try {
       record('temporary card cleanup', false, error.message)
     }
   }
-  await browser.close()
+  if (page !== undefined && created) {
+    try {
+      await deleteWorkspace(page, workspace.workspaceId)
+      record('fixture workspace unregistered through public workspace/delete', true, workspace.workspaceId)
+    } catch (error) {
+      record('fixture workspace cleanup', false, error.message)
+    }
+  }
+  if (browser !== undefined) await browser.close()
+  try {
+    rmSync(fixture, { recursive: true, force: true })
+  } catch (error) {
+    record('fixture directory cleanup', false, error.message)
+  }
 }
 
 const failed = results.filter(result => !result.ok)
