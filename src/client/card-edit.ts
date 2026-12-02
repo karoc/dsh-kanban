@@ -52,6 +52,23 @@ export type CardSaveResult =
   | { ok: false; error: string; cancelled?: boolean }
 
 /**
+ * The update body for one ARCHIVED card edit: the same prose/tags as
+ * {@link CardEditUpdate}, deliberately without `status`.
+ *
+ * An archived card is Done history: the host route rejects `status`, `id`,
+ * `createdAt` and `updatedAt`, so the client must not send them. Sending a
+ * status here would turn a repair edit into a loud 400 instead of a save.
+ */
+export interface ArchiveCardUpdate {
+  title: string
+  description: string
+  summary: string
+  rationale: string
+  rejected: string
+  tags: string[]
+}
+
+/**
  * Turn a card into an editable draft. Missing optional fields become empty
  * strings so the textareas are controlled; tags become the comma-separated text
  * the input shows.
@@ -134,6 +151,44 @@ export function buildCardUpdate(draft: CardEditDraft): CardEditUpdate {
  * @param card - the card shown in the detail dialog.
  * @returns true when saving would change at least one field.
  */
+/**
+ * Build the archive update payload from a draft. Identical to
+ * {@link buildCardUpdate} except that `status` is never sent: archived cards
+ * keep the Done status they were archived with, and the host route rejects a
+ * status key outright.
+ * @param draft - the current draft.
+ * @returns the archive update body (without cwd/op/id/status).
+ */
+export function buildArchiveCardUpdate(draft: CardEditDraft): ArchiveCardUpdate {
+  return {
+    title: draft.title.trim(),
+    description: draft.description.trim(),
+    summary: draft.summary.trim(),
+    rationale: draft.rationale.trim(),
+    rejected: draft.rejected.trim(),
+    tags: parseTags(draft.tags),
+  }
+}
+
+/**
+ * Whether an archived-card draft differs from the card it was created from.
+ * Deliberately ignores `status`: the archive editor has no status control, so
+ * a draft that differs only there cannot be saved and must not block closing
+ * with a discard confirmation.
+ * @param draft - the current draft.
+ * @param card - the archived card shown in the dialog.
+ * @returns true when saving would change at least one editable field.
+ */
+export function isArchiveDraftDirty(draft: CardEditDraft, card: EditableCard): boolean {
+  const update = buildArchiveCardUpdate(draft)
+  return update.title !== card.title
+    || update.description !== (card.description ?? '')
+    || update.summary !== (card.summary ?? '')
+    || update.rationale !== (card.rationale ?? '')
+    || update.rejected !== (card.rejected ?? '')
+    || JSON.stringify(update.tags) !== JSON.stringify(card.tags)
+}
+
 export function isDraftDirty(draft: CardEditDraft, card: EditableCard): boolean {
   const update = buildCardUpdate(draft)
   return update.title !== card.title

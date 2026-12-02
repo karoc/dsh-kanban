@@ -467,7 +467,100 @@ body .kb-detail-modal { width: min(560px, 100%); }
 }
 .kb-edit-saved:empty { display: none; }
 .kb-notice:empty { display: none; }
+/* The auto-archive notice is a permanently mounted polite live region (so an
+   update announces instead of inserting a fresh region); :empty hides the
+   placeholder box while there is nothing to say. */
+.kb-archived:empty { display: none; }
 .kb-spec-label label { font-weight: 600; color: var(--dsw-alias-label-tertiary); }
+/* Archive entry in the board toolbar: pinned to the trailing edge like the
+   card action row's controls. */
+.kb-toolbar-archive { margin-left: auto; white-space: nowrap; }
+/* Archive dialog (non-headless Modal): wider than the default 380px, with its
+   own bounded scrolling body so 20 card rows never make the dialog taller than
+   the viewport. Portaled to document.body, so scope under body. */
+body .kb-archive-modal { width: min(760px, 100%); max-height: 100%; }
+.kb-archive-body {
+  display: flex; flex-direction: column; gap: 12px;
+  min-height: 0;
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.kb-archive-summary {
+  margin: 0; font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  word-break: break-all;
+}
+/* The archive's negative guarantees, stated where the editing happens: a
+   reader must not look for restore/delete/status controls that do not exist. */
+.kb-archive-note {
+  margin: 0; padding: 8px 10px; font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+.kb-archive-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.kb-archive-search { flex: 1 1 220px; min-width: 160px; }
+.kb-archive-tag { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.kb-archive-tag-select { height: 32px; }
+.kb-archive-status {
+  margin: 0; font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.kb-archive-error { text-align: left; word-break: break-word; }
+.kb-archive-error:focus-visible { outline: 2px solid var(--dsw-alias-border-l3); outline-offset: 2px; }
+.kb-archive-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.kb-archive-card {
+  display: flex; align-items: flex-start; gap: 10px;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--dsw-alias-bg-base);
+}
+/* A card's read region opens the detail dialog, exactly like the live board's
+   card hit area: role=button + Enter/Space, unique accessible name. */
+.kb-archive-card-hit {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 2px; margin: -2px;
+  border-radius: 8px;
+  cursor: pointer; outline: none;
+  transition: background 120ms ease;
+}
+.kb-archive-card-hit:hover,
+.kb-archive-card-hit:focus-visible {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.kb-archive-card-title {
+  margin: 0; font-size: 13px; line-height: 18px; font-weight: 600;
+  color: var(--dsw-alias-label-primary); word-break: break-word;
+}
+.kb-archive-card-meta {
+  margin: 0; font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.kb-archive-card-desc {
+  margin: 0; font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-secondary); word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.kb-archive-card-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kb-archive-card-edit { flex: none; white-space: nowrap; }
+.kb-archive-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.kb-archive-pager-label { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+/* Archive edit form: the immutable status row. A static value plus the reason
+   is deliberately visible — hiding the control would leave the reader guessing
+   whether status is merely disabled or actually out of scope. */
+.kb-edit-static {
+  margin: 0; padding: 6px 0;
+  font-size: 13px; line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
 `
 
 /**
