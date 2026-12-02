@@ -11,7 +11,7 @@ When you chat with an agent (in dsh, Codex, Claude Code, …) you produce lots o
 `dsh-kanban` sinks plans and todos into a **`KANBAN.json` file at the workspace root** (git-trackable, human-editable, survives sessions) and gives you two ways to maintain it:
 
 - **Model entry**: 4 model-facing tools (`board_list` / `board_add` / `board_update` / `board_remove`) so the model records plan steps and todos while talking.
-- **Web entry**: a 「思磨力看板」 entry in the dsh Web GUI sidebar's **global panels** section that renders a **three-column board page** (To do / In progress / Done) in the centre column, with search + status/tag filtering, view, status move (incl. mark done), add, and delete.
+- **Web entry**: a 「思磨力看板」 entry in the dsh Web GUI sidebar's **global panels** section that renders a **three-column board page** (To do / In progress / Done) in the centre column, with search + status/tag filtering, view/edit, status move (incl. mark done), archive reading/editing, add, and delete.
 
 The same `KANBAN.json` is shared by the model tools and the Web page, so **what the model writes, the page shows; what you check off on the page, the model reads next time.**
 
@@ -201,7 +201,9 @@ shipped, not part of the user-facing `test` chain).
   (including the description) opens a detail Modal where the full content is
   laid out in labeled sections (icon + label + newline-preserving body), plus
   status, tags, source session and created/updated times — a comfortable
-  reading view;
+  reading view; the same dialog has an **Edit** mode for title, description,
+  what/why/rejected, status and tags, with draft-safe polling and focus return;
+  the header's **Archive** button opens the archived-card repair surface;
 - An add form at the bottom: title + the three what/why/rejected inputs laid
   out in one row of three columns;
 - **Silent auto-refresh**: while open, the page polls every 15s and diffs by a

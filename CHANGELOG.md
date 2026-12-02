@@ -5,10 +5,24 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.16] - 2026-12-02
 
 ### Added
 
+- **Cards can be edited in place from the detail dialog.** Edit/Save/Cancel
+  updates title, description, what/why/rejected, status and tags through the
+  existing `POST /kanban/api {op:'update'}` route. Tags are trimmed and
+  deduped client-side; an empty title is flagged inline and rejected by the
+  host; save failures keep the draft and announce the error; save/cancel
+  restore focus to Edit. The 15s poll is paused while editing so a refresh
+  cannot replace the draft, and a workspace switch drops the old dialog and
+  any in-flight save response.
+- **The Web board now has an archive repair surface.** An Archive button
+  opens a 20-card page of `.agents/notes/archive.json`, ordered by
+  `updatedAt`, with search and exact tag filtering; archived cards can be
+  edited in place through `POST /kanban/archive`. Status/id/createdAt are
+  immutable, a broken archive shows a fail-loud `role=alert` instead of a
+  partial list, and no UI path restores, deletes, or re-archives a card.
 - **Archived cards can be read and edited without touching the live board.**
   `.agents/notes/archive.json` now has `readArchive()` / `updateArchivedCard()`
   in `src/board-core.ts` plus two host routes: `GET /kanban/archive?cwd=`
@@ -27,6 +41,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check and 256 KiB body limit (401/403/405/413/415 are pinned in
   `scripts/routes.spec.mjs`). The model-facing tool schemas are unchanged; this
   is the host/Web repair surface only.
+
+### Changed
+
+- **The board page is now keyboard/screen-reader aware.** Loading, errors,
+  no-match, archive, removal and save results use `role=status`/`role=alert`
+  live regions; status and tag pills expose `aria-pressed`; card action names
+  include the card title; the delete-confirm close button is "Close", not a
+  second "Cancel"; status/spec controls are labeled without mixing source
+  text into the name. The upstream `Modal`/`Menu` focus trap, Escape and
+  return-focus behavior is reused, not reimplemented; the Agent Note
+  disclosure only sets `aria-controls` while its panel is mounted.
 
 ## [0.2.15] - 2026-11-29
 

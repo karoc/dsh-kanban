@@ -120,7 +120,19 @@ async function boot(host, workspace) {
   await ctx.plugin(FakeCommands)
   await ctx.plugin(host === 'old' ? OldConnection : NewConnection)
   await ctx.plugin(kanban)
-  await new Promise(resolve => setTimeout(resolve, 200))
+  // Registration is effect-driven; a fixed 200ms sleep flakes under the
+  // full-suite CPU load (the archive route can appear later than /kanban/api).
+  // Poll for the complete route set up to a bounded deadline instead.
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    if (routes.has('/kanban/api') && routes.has('/kanban/archive')
+      && routes.has('/kanban/counts') && routes.has('/kanban/spec')) break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  if (!routes.has('/kanban/api') || !routes.has('/kanban/archive')
+    || !routes.has('/kanban/counts') || !routes.has('/kanban/spec')) {
+    throw new Error(`kanban routes did not register within 5s: ${[...routes.keys()].join(', ')}`)
+  }
   return { ctx, routes }
 }
 
@@ -441,4 +453,3 @@ test('POST /kanban/archive rejects a body over the 256 KiB limit with 413', asyn
     await rm(workspace, { recursive: true, force: true })
   }
 })
-
