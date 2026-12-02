@@ -11,12 +11,14 @@
  */
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { FormEvent, ReactNode, Ref } from 'react'
 import {
   Button,
+  IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronLeftOutlineRegular,
   IconCloseOutlineRegular,
+  IconEditOutlineRegular,
   IconGoalOutlineRegular,
   IconInspectOutlineRegular,
   IconListPenOutlineRegular,
@@ -33,6 +35,14 @@ import {
   Pill,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { BoardKey } from './locales.ts'
+import {
+  buildCardUpdate,
+  cardCloseIntent,
+  draftFromCard,
+  isBlankTitle,
+  isDraftDirty,
+} from './card-edit.ts'
+import type { CardEditDraft, CardEditUpdate, CardSaveResult } from './card-edit.ts'
 import {
   DONE_PAGE_SIZE,
   EMPTY_FILTERS,
@@ -201,6 +211,10 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
   const [draftRationale, setDraftRationale] = useState('')
   const [draftRejected, setDraftRejected] = useState('')
   const [archivedNotice, setArchivedNotice] = useState<{ count: number; path: string } | undefined>(undefined)
+  // Plain-text status for actions that remove content (e.g. a deleted card):
+  // announced through a role=status live region, then cleared after a few
+  // seconds. The user's focus is moved to the composer by removeCard.
+  const [notice, setNotice] = useState<string | undefined>(undefined)
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
   // View controls: a free-text query, which columns are visible, the selected
   // tag, and how many done pages are open. The rules that turn these into what
@@ -220,6 +234,23 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
   // response for a previous workspace must never paint under the new picker.
   const requestSeq = useRef(0)
   const cwdRef = useRef<string | undefined>(undefined)
+  // True while a card detail is in edit mode. The background poll is paused
+  // while it is set, so a refresh that lands mid-edit cannot replace the card
+  // the user is editing. (The draft itself lives in CardDetail; pausing keeps
+  // the contract explicit instead of relying on that implementation detail.)
+  const editingRef = useRef(false)
+  const handleEditingChange = useCallback((editing: boolean): void => {
+    editingRef.current = editing
+  }, [])
+  // Stable focus targets for a11y: after a workspace switch the old dialog and
+  // its card unmount, so focus must land on the workspace picker (not <body>);
+  // after a delete it lands on the add composer.
+  const workspaceButtonRef = useRef<HTMLButtonElement>(null)
+  const composerInputRef = useRef<HTMLInputElement>(null)
+  // Tracks the workspace the focus effect has already seen. A plain "skip the
+  // first run" boolean breaks under React StrictMode (setup -> cleanup ->
+  // setup), which would steal focus on the initial mount.
+  const previousCwdRef = useRef<{ initialized: boolean; cwd: string | undefined }>({ initialized: false, cwd: undefined })
 
   const cwd = selectedWorkspace?.cwd
   cwdRef.current = cwd
@@ -235,6 +266,9 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
     try {
       const board = await api.get(cwd)
       if (seq !== requestSeq.current) return
+      // A silent poll that was already in flight when an edit opened must not
+      // paint: the detail dialog stays stable until the edit is saved/cancelled.
+      if (silent && editingRef.current) return
       const sorted = sortCards(board.cards)
       const signature = JSON.stringify(sorted)
       // Every successful fetch (silent or not) marks the header "auto-refreshed
@@ -268,14 +302,41 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
     setStatusFilter('all')
     setTagFilter(undefined)
     setDonePages(1)
+    // A workspace switch cancels any edit state: the old board's detail dialog
+    // must not survive into the new workspace (cards are keyed by workspace id
+    // too, so the Card unmounts; this is the defensive belt).
+    editingRef.current = false
     void refresh()
   }, [refresh])
+
+  // A workspace switch unmounts the open detail dialog (cards are keyed by
+  // workspace), and Modal's return-focus target disappears with it. Park focus
+  // on the workspace picker, a stable control inside the board.
+  useEffect(() => {
+    const previous = previousCwdRef.current
+    previousCwdRef.current = { initialized: true, cwd }
+    if (!previous.initialized || previous.cwd === cwd) return
+    const frame = requestAnimationFrame(() => { workspaceButtonRef.current?.focus() })
+    return () => cancelAnimationFrame(frame)
+  }, [cwd])
+
+  // Clear the transient removal notice after it has been announced.
+  useEffect(() => {
+    if (notice === undefined) return
+    const timer = setTimeout(() => { setNotice(undefined) }, 5000)
+    return () => clearTimeout(timer)
+  }, [notice])
 
   // Auto-refresh while open: the model or another session may write the board
   // at any time. Runs silently — the signature diff above skips setState when
   // nothing changed, so this never disturbs what the user is reading.
   useEffect(() => {
-    const timer = setInterval(() => { void refresh({ silent: true }) }, 15000)
+    const timer = setInterval(() => {
+      // Editing pauses the poll: a background refresh must never move the card
+      // (or its read view) under an open draft.
+      if (editingRef.current) return
+      void refresh({ silent: true })
+    }, 15000)
     return () => clearInterval(timer)
   }, [refresh])
 
@@ -291,8 +352,34 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
       setArchivedNotice(board.archived)
       return true
     } catch (cause) {
+      // The user may have switched workspaces while the POST was in flight;
+      // that old workspace's error must not paint on the new board either.
+      if (cwdRef.current !== cwd) return false
       setError(cause instanceof Error ? cause.message : String(cause))
       return false
+    }
+  }, [api, cwd])
+
+  /**
+   * Save one card edit through the same POST /kanban/api {op:'update'} route
+   * the rest of the page uses. The workspace is captured at call time: if the
+   * user switches before the response lands, the result is reported as
+   * cancelled and nothing is painted on the new board.
+   */
+  const saveCardEdit = useCallback(async (id: string, update: CardEditUpdate): Promise<CardSaveResult> => {
+    if (cwd === undefined) return { ok: false, error: 'kanban: no workspace selected' }
+    try {
+      const board = await api.mutate({ cwd, op: 'update', id, ...update })
+      if (cwdRef.current !== cwd) return { ok: false, error: '', cancelled: true }
+      const sorted = sortCards(board.cards)
+      lastSignature.current = JSON.stringify(sorted)
+      setCards(sorted)
+      setPath(board.path)
+      setArchivedNotice(board.archived)
+      return { ok: true }
+    } catch (cause) {
+      if (cwdRef.current !== cwd) return { ok: false, error: '', cancelled: true }
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
     }
   }, [api, cwd])
 
@@ -321,9 +408,17 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
     void applyMutation({ op: 'update', id, status })
   }, [applyMutation])
 
-  const removeCard = useCallback((id: string): void => {
-    void applyMutation({ op: 'remove', id })
-  }, [applyMutation])
+  const removeCard = useCallback((id: string, title: string): void => {
+    void (async () => {
+      const ok = await applyMutation({ op: 'remove', id })
+      if (!ok) return
+      // Announce the removal and park focus on a stable control: the card and
+      // the confirm Modal's invoking button are both gone, so Modal's own
+      // return-focus target no longer exists.
+      setNotice(t('cardRemoved', { title }))
+      requestAnimationFrame(() => { composerInputRef.current?.focus() })
+    })()
+  }, [applyMutation, t])
 
   const filters = useMemo<BoardFilters>(
     () => ({ query, status: statusFilter, tag: tagFilter }),
@@ -364,9 +459,10 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
               onToggle={() => setWorkspacePickerOpen(v => !v)}
               onSelect={ws => { setSelectedWorkspace(ws); setWorkspacePickerOpen(false) }}
               t={t}
+              buttonRef={workspaceButtonRef}
             />
           ) : (
-            <p className="kb-empty">{t('noWorkspace')}</p>
+            <p className="kb-empty" role="status">{t('noWorkspace')}</p>
           )}
         </div>
       </div>
@@ -385,16 +481,21 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
             onToggle={() => setWorkspacePickerOpen(v => !v)}
             onSelect={ws => { setSelectedWorkspace(ws); setWorkspacePickerOpen(false) }}
             t={t}
+            buttonRef={workspaceButtonRef}
           />
         )}
-        {error !== undefined && <p className="kb-error">{error}</p>}
+        {error !== undefined && <p className="kb-error" role="alert">{error}</p>}
         {archivedNotice !== undefined && (
-          <p className="kb-archived">
+          <p className="kb-archived" role="status" aria-live="polite">
             {t('archivedNotice', { count: String(archivedNotice.count), path: archivedNotice.path })}
           </p>
         )}
+        {/* Mounted permanently so a text update announces; :empty hides it. */}
+        <p className="kb-archived kb-notice" role="status" aria-live="polite" aria-atomic="true">
+          {notice ?? ''}
+        </p>
         {loading
-          ? <p className="kb-loading">{t('loading')}</p>
+          ? <p className="kb-loading" role="status" aria-live="polite">{t('loading')}</p>
           : (
             <>
               <div className="kb-toolbar">
@@ -410,6 +511,7 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                     <Pill
                       key={filter}
                       active={statusFilter === filter}
+                      aria-pressed={statusFilter === filter}
                       onClick={() => setStatusFilter(filter)}
                     >
                       {filter === 'all' ? t('filterAll') : statusLabel(filter, t)}
@@ -417,7 +519,7 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                   ))}
                 </div>
                 {tagFilter !== undefined && (
-                  <Pill active onClick={() => toggleTag(tagFilter)} title={t('filterClearTag')}>
+                  <Pill active aria-pressed onClick={() => toggleTag(tagFilter)} title={t('filterClearTag')}>
                     #{tagFilter} ×
                   </Pill>
                 )}
@@ -436,7 +538,10 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                     <div className="kb-column-cards">
                       {view.groups[status].map(card => (
                         <Card
-                          key={card.id}
+                          // Keyed by workspace too: a workspace switch unmounts
+                          // the old cards, closing any open detail dialog and
+                          // dropping its in-flight edit draft.
+                          key={`${selectedWorkspace.workspaceId}:${card.id}`}
                           card={card}
                           t={t}
                           onMove={moveCard}
@@ -444,6 +549,8 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                           onOpenSession={openSession}
                           onTagClick={toggleTag}
                           activeTag={tagFilter}
+                          onSave={saveCardEdit}
+                          onEditingChange={handleEditingChange}
                         />
                       ))}
                     </div>
@@ -469,13 +576,14 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                   </section>
                 ))}
               </div>
-              {cards.length === 0 && <p className="kb-empty">{t('empty')}</p>}
+              {cards.length === 0 && <p className="kb-empty" role="status" aria-live="polite">{t('empty')}</p>}
               {cards.length > 0 && visibleMatches === 0 && (
-                <p className="kb-empty">{t('noMatches')}</p>
+                <p className="kb-empty" role="status" aria-live="polite">{t('noMatches')}</p>
               )}
               <div className="kb-composer">
                 <div className="kb-composer-row">
                   <Input
+                    ref={composerInputRef}
                     className="kb-composer-field"
                     value={draftTitle}
                     placeholder={t('addPlaceholder')}
@@ -613,48 +721,60 @@ function NoteSpecEditor(props: { api: BoardApi; cwd: string; t: BoardPageProps['
 
   return (
     <section className="kb-spec">
-      <button type="button" className="kb-spec-toggle" onClick={() => setOpen(v => !v)} aria-expanded={open}>
+      <button
+        type="button"
+        className="kb-spec-toggle"
+        onClick={() => setOpen(v => !v)}
+        aria-expanded={open}
+        aria-controls="kb-spec-panel"
+      >
         <span>{t('specTitle')}</span>
         {spec !== undefined && spec.hasOverrides && <span className="kb-spec-active">{t('specOverrideActive')}</span>}
       </button>
       {open && (
-        <div className="kb-spec-body">
+        <div className="kb-spec-body" id="kb-spec-panel">
           {needsUpdateWarning && spec !== undefined && (
             <p className="kb-spec-warning">{t('specUpdateWarning', { plugin: String(spec.pluginSpecVersion), current: String(spec.specVersion) })}</p>
           )}
           <p className="kb-spec-intro">{t('specIntro')}</p>
-          <label className="kb-spec-label">
-            {t('specClassesLabel')}
+          <div className="kb-spec-label">
+            <label htmlFor="kb-spec-classes">{t('specClassesLabel')}</label>
             <textarea
+              id="kb-spec-classes"
               className="kb-spec-input"
               rows={2}
               value={classesDraft}
+              aria-describedby="kb-spec-classes-source"
               onChange={event => setClassesDraft(event.target.value)}
             />
-            <span className="kb-spec-source">{t('specClassesSource')}</span>
-          </label>
-          <label className="kb-spec-label">
-            {t('specFormatLabel')}
+            <span className="kb-spec-source" id="kb-spec-classes-source">{t('specClassesSource')}</span>
+          </div>
+          <div className="kb-spec-label">
+            <label htmlFor="kb-spec-format">{t('specFormatLabel')}</label>
             <textarea
+              id="kb-spec-format"
               className="kb-spec-input kb-spec-monospace"
               rows={8}
               value={formatDraft}
+              aria-describedby="kb-spec-format-source"
               onChange={event => setFormatDraft(event.target.value)}
             />
-            <span className="kb-spec-source">{t('specFormatSource')}</span>
-          </label>
-          <label className="kb-spec-label">
-            {t('specDefinitionLabel')}
+            <span className="kb-spec-source" id="kb-spec-format-source">{t('specFormatSource')}</span>
+          </div>
+          <div className="kb-spec-label">
+            <label htmlFor="kb-spec-definition">{t('specDefinitionLabel')}</label>
             <textarea
+              id="kb-spec-definition"
               className="kb-spec-input"
               rows={4}
               value={definitionDraft}
+              aria-describedby="kb-spec-definition-source"
               onChange={event => setDefinitionDraft(event.target.value)}
             />
-            <span className="kb-spec-source">{t('specDefinitionSource')}</span>
-          </label>
-          {error !== undefined && <p className="kb-error">{error}</p>}
-          {saved && <p className="kb-spec-saved">{t('specSaved')}</p>}
+            <span className="kb-spec-source" id="kb-spec-definition-source">{t('specDefinitionSource')}</span>
+          </div>
+          {error !== undefined && <p className="kb-error" role="alert">{error}</p>}
+          {saved && <p className="kb-spec-saved" role="status" aria-live="polite">{t('specSaved')}</p>}
           <div className="kb-spec-actions">
             <Button variant="primary" size="sm" onClick={() => { void save() }}>{t('specSave')}</Button>
             <Button variant="ghost" size="sm" onClick={() => { void reset() }}>{t('specReset')}</Button>
@@ -674,8 +794,10 @@ function WorkspacePicker(props: {
   onToggle: () => void
   onSelect: (ws: BoardWorkspace) => void
   t: BoardPageProps['t']
+  /** Stable focus target after a workspace switch (the old dialog unmounts). */
+  buttonRef?: Ref<HTMLButtonElement>
 }) {
-  const { workspaces, selected, open, onToggle, onSelect, t } = props
+  const { workspaces, selected, open, onToggle, onSelect, t, buttonRef } = props
   // Menu renders its own check for selectedId — no per-item icon here, or the
   // selected row would show two checks (ours + the built-in one).
   const items = workspaces.map(ws => ({
@@ -699,6 +821,7 @@ function WorkspacePicker(props: {
       portal
       anchor={(
         <button
+          ref={buttonRef}
           type="button"
           className="kb-workspace-picker"
           aria-haspopup="menu"
@@ -726,14 +849,18 @@ const Card = memo(function Card(props: {
   card: BoardCardView
   t: BoardPageProps['t']
   onMove: (id: string, status: BoardCardView['status']) => void
-  onRemove: (id: string) => void
+  onRemove: (id: string, title: string) => void
   onOpenSession?: (sessionId: string) => void
   /** Clicking a tag filters the board to it (the pills used to be decorative). */
   onTagClick: (tag: string) => void
   /** The tag currently filtered on, so its pill shows the active state. */
   activeTag?: string | undefined
+  /** Persist one card edit (owned by BoardPage: it captures the workspace). */
+  onSave: (id: string, update: CardEditUpdate) => Promise<CardSaveResult>
+  /** Tell the page whether a detail is editing, so the poll can pause. */
+  onEditingChange: (editing: boolean) => void
 }) {
-  const { card, t, onMove, onRemove, onOpenSession, onTagClick, activeTag } = props
+  const { card, t, onMove, onRemove, onOpenSession, onTagClick, activeTag, onSave, onEditingChange } = props
   const [statusOpen, setStatusOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [detailOpen, setDetailOpen] = useState(false)
@@ -798,6 +925,7 @@ const Card = memo(function Card(props: {
               <Pill
                 key={tag}
                 active={activeTag === tag}
+                aria-pressed={activeTag === tag}
                 onClick={() => onTagClick(tag)}
                 title={t('filterByTag', { tag })}
               >
@@ -832,6 +960,7 @@ const Card = memo(function Card(props: {
               <Button
                 variant="outline"
                 size="sm"
+                aria-label={t('statusForCard', { title: card.title, status: statusLabel(card.status, t) })}
                 aria-haspopup="menu"
                 aria-expanded={statusOpen}
                 onClick={() => { setStatusOpen(v => !v) }}
@@ -844,7 +973,8 @@ const Card = memo(function Card(props: {
             variant="ghost"
             size="sm"
             icon={<IconTrashOutlineRegular />}
-            aria-label={t('remove')}
+            aria-label={t('removeCard', { title: card.title })}
+            aria-haspopup="dialog"
             onClick={() => setConfirmDelete(true)}
             className="kb-trash-btn"
           />
@@ -854,7 +984,7 @@ const Card = memo(function Card(props: {
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
         title={t('deleteTitle')}
-        closeLabel={t('deleteCancel')}
+        closeLabel={t('close')}
         description={t('deleteConfirm', { title: card.title })}
         footer={(
           <>
@@ -866,7 +996,7 @@ const Card = memo(function Card(props: {
               size="sm"
               icon={<IconTrashOutlineRegular />}
               onClick={() => {
-                onRemove(card.id)
+                onRemove(card.id, card.title)
                 setConfirmDelete(false)
               }}
             >
@@ -881,17 +1011,24 @@ const Card = memo(function Card(props: {
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
         onOpenSession={onOpenSession}
+        onSave={onSave}
+        onEditingChange={onEditingChange}
       />
     </article>
   )
 })
 
 /**
- * The card detail dialog: a reading-friendly, pre-formatted view of one card.
- * Shows the title with status/tags, then the description and each of the three
- * what/why/rejected fields as labeled sections with full (newline-preserving)
- * content, plus the source session and created/updated times. Headless modal —
- * the plugin owns its header chrome so the body can scroll independently.
+ * The card detail dialog: a reading-friendly view of one card with an in-place
+ * edit mode.
+ *
+ * Read mode shows the title with status/tags, then the description and each of
+ * the three what/why/rejected fields as labeled sections with full
+ * (newline-preserving) content, plus the source session and created/updated
+ * times. Edit mode replaces the body with a labeled form over the same seven
+ * editable fields and saves through the page's existing api.mutate
+ * ({op:'update'}). Headless modal — the plugin owns its header chrome so the
+ * body can scroll independently.
  */
 function CardDetail(props: {
   card: BoardCardView
@@ -899,8 +1036,163 @@ function CardDetail(props: {
   open: boolean
   onClose: () => void
   onOpenSession?: (sessionId: string) => void
+  /** Persist the draft (BoardPage owns the workspace guard and the refresh). */
+  onSave: (id: string, update: CardEditUpdate) => Promise<CardSaveResult>
+  /** Toggle the page's background poll while an edit is open. */
+  onEditingChange: (editing: boolean) => void
 }) {
-  const { card, t, open, onClose, onOpenSession } = props
+  const { card, t, open, onClose, onOpenSession, onSave, onEditingChange } = props
+  const [editing, setEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | undefined>(undefined)
+  const [savedNotice, setSavedNotice] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [draft, setDraft] = useState<CardEditDraft>(() => draftFromCard(card))
+  const titleRef = useRef<HTMLInputElement>(null)
+  const editButtonRef = useRef<HTMLButtonElement>(null)
+  const formRef = useRef<HTMLFormElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const keepEditingRef = useRef<HTMLButtonElement>(null)
+  // Set when a cancel/save ends edit mode so focus returns to the Edit button;
+  // clearing the dialog itself relies on Modal's own return-focus behavior.
+  const restoreEditFocus = useRef(false)
+  const savingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+  openRef.current = open
+  const formId = `kb-edit-${card.id}`
+  const titleBlank = isBlankTitle(draft)
+  const dirty = isDraftDirty(draft, card)
+
+  // StrictMode runs setup -> cleanup -> setup; reset the flag on setup so a
+  // save resolving after the simulated remount is not mistaken for unmounted.
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  // Pause the page's background poll for exactly as long as an edit is open.
+  useEffect(() => {
+    if (!editing) return
+    onEditingChange(true)
+    return () => onEditingChange(false)
+  }, [editing, onEditingChange])
+
+  // Closing the dialog discards the draft; the requestClose/onKeyDownCapture
+  // pair below is what makes that non-silent when the draft has changes.
+  useEffect(() => {
+    if (open) return
+    savingRef.current = false
+    setEditing(false)
+    setSaving(false)
+    setSaveError(undefined)
+    setSavedNotice(false)
+    setConfirmDiscard(false)
+    restoreEditFocus.current = false
+  }, [open])
+
+  // Entering edit mode is an in-place state change inside an already-open
+  // Modal, so Modal's initial-focus pass (which runs on open) cannot fire.
+  // Focus the first field here; data-modal-autofocus stays on it so any future
+  // Modal implementation that re-runs initial focus still finds the right one.
+  useEffect(() => {
+    if (!editing) return
+    titleRef.current?.focus()
+  }, [editing])
+
+  // Return focus to Edit after cancel/save, mirroring Modal's return-to-card
+  // behavior when the dialog itself closes. requestAnimationFrame waits for the
+  // Edit button to mount in the same commit.
+  useEffect(() => {
+    if (!open || editing || !restoreEditFocus.current) return
+    restoreEditFocus.current = false
+    const frame = requestAnimationFrame(() => { editButtonRef.current?.focus() })
+    return () => cancelAnimationFrame(frame)
+  }, [open, editing])
+
+  // A failed save keeps the draft and moves focus to the announced error, so a
+  // keyboard user is not dropped onto <body> when the Save button disabled.
+  useEffect(() => {
+    if (saveError === undefined) return
+    errorRef.current?.focus()
+  }, [saveError])
+
+  // The discard confirmation is a focusable sub-state: focus its safe action.
+  useEffect(() => {
+    if (!confirmDiscard) return
+    keepEditingRef.current?.focus()
+  }, [confirmDiscard])
+
+  // "Saved." is announced for a few seconds, then the live region empties.
+  useEffect(() => {
+    if (!savedNotice) return
+    const timer = setTimeout(() => { setSavedNotice(false) }, 4000)
+    return () => clearTimeout(timer)
+  }, [savedNotice])
+
+  /** Close request from Esc / mask / the X button: never silently drop a draft. */
+  const requestClose = useCallback((): void => {
+    const intent = cardCloseIntent({ editing, dirty, saving: savingRef.current })
+    if (intent === 'blocked') return
+    if (intent === 'confirm') {
+      setConfirmDiscard(true)
+      return
+    }
+    onClose()
+  }, [dirty, editing, onClose])
+
+  const startEdit = useCallback((): void => {
+    if (savingRef.current) return
+    setDraft(draftFromCard(card))
+    setSaveError(undefined)
+    setSavedNotice(false)
+    setConfirmDiscard(false)
+    setEditing(true)
+  }, [card])
+
+  const cancelEdit = useCallback((): void => {
+    if (savingRef.current) return
+    restoreEditFocus.current = true
+    setSaveError(undefined)
+    setConfirmDiscard(false)
+    setEditing(false)
+  }, [])
+
+  const submitEdit = useCallback((event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    if (savingRef.current) return
+    // Empty title: the inline hint is already visible and the backend remains
+    // the authority that rejects the write (updateCard throws). Save stays
+    // enabled so a future host-side rule cannot silently diverge from the UI.
+    const update = buildCardUpdate(draft)
+    // The focused Save button disables below, and a disabled focused control
+    // drops focus to <body> in some browsers; park focus on the form first.
+    formRef.current?.focus()
+    savingRef.current = true
+    setSaveError(undefined)
+    setSaving(true)
+    void (async () => {
+      const result = await onSave(card.id, update)
+      savingRef.current = false
+      if (!mountedRef.current || !openRef.current) return
+      setSaving(false)
+      if (result.ok) {
+        setSavedNotice(true)
+        setConfirmDiscard(false)
+        restoreEditFocus.current = true
+        setEditing(false)
+        return
+      }
+      if (result.cancelled === true) {
+        // The workspace switched mid-save: the result belongs to the old board.
+        setSaveError(undefined)
+        setEditing(false)
+        return
+      }
+      // Keep the draft and the dialog open; the error region announces it.
+      setSaveError(t('editSaveFailed', { error: result.error }))
+    })()
+  }, [card.id, draft, onSave, t])
   const sections: Array<{ label: string; value?: string; icon: ReactNode }> = [
     { label: t('fieldSummary'), value: card.summary, icon: <IconGoalOutlineRegular /> },
     { label: t('fieldRationale'), value: card.rationale, icon: <IconThinkOutlineRegular /> },
@@ -911,62 +1203,305 @@ function CardDetail(props: {
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title={card.title}
+      onClose={requestClose}
+      title={editing ? t('editTitle') : card.title}
       // headless: the plugin owns the header chrome (incl. the close button) —
       // closeLabel is rejected by ModalProps when headless, and unused by the
       // headless render path anyway.
       headless
       className="kb-detail-modal"
+      onKeyDownCapture={(event) => {
+        // Escape while editing with unsaved changes must confirm, never
+        // silently discard. The mask/X path goes through requestClose; this
+        // capture also stops Modal's document-level Escape listener before it
+        // can close the dialog. While saving, Escape cannot close at all.
+        if (event.key !== 'Escape') return
+        const intent = cardCloseIntent({ editing, dirty, saving: savingRef.current })
+        if (intent === 'blocked') {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        if (confirmDiscard) {
+          // Escape dismisses the confirmation itself (keep editing) rather
+          // than re-opening it.
+          event.preventDefault()
+          event.stopPropagation()
+          setConfirmDiscard(false)
+          requestAnimationFrame(() => { titleRef.current?.focus() })
+          return
+        }
+        if (intent === 'confirm') {
+          event.preventDefault()
+          event.stopPropagation()
+          setConfirmDiscard(true)
+        }
+      }}
     >
       <div className="kb-detail">
         <div className="kb-detail-head">
-          <div className="kb-detail-head-text">
-            <h2 className="kb-detail-title">{card.title}</h2>
-            <div className="kb-detail-meta">
-              <span className="kb-detail-status">
-                <span className={`kb-dot kb-dot-${card.status}`} />
-                {statusLabel(card.status, t)}
-              </span>
-              {card.tags.map(tag => <Pill key={tag} active>{tag}</Pill>)}
-            </div>
+          {editing
+            ? (
+              <div className="kb-detail-head-text">
+                <h2 className="kb-detail-title">{t('editTitle')}</h2>
+                <p className="kb-edit-intro">{t('editIntro')}</p>
+              </div>
+            )
+            : (
+              <div className="kb-detail-head-text">
+                <h2 className="kb-detail-title">{card.title}</h2>
+                <div className="kb-detail-meta">
+                  <span className="kb-detail-status">
+                    <span className={'kb-dot kb-dot-' + card.status} />
+                    {statusLabel(card.status, t)}
+                  </span>
+                  {card.tags.map(tag => <Pill key={tag} active>{tag}</Pill>)}
+                </div>
+              </div>
+            )}
+          <div className="kb-detail-head-actions">
+            {!editing && (
+              <Button
+                ref={editButtonRef}
+                variant="outline"
+                size="sm"
+                icon={<IconEditOutlineRegular />}
+                className="kb-detail-edit"
+                onClick={startEdit}
+              >
+                {t('edit')}
+              </Button>
+            )}
+            <button
+              type="button"
+              className="kb-detail-close"
+              aria-label={t('close')}
+              onClick={requestClose}
+              disabled={saving}
+            >
+              <IconCloseOutlineRegular size={14} />
+            </button>
           </div>
-          <button type="button" className="kb-detail-close" aria-label={t('close')} onClick={onClose}>
-            <IconCloseOutlineRegular size={14} />
-          </button>
         </div>
         <div className="kb-detail-scroll">
-          {hasDescription && (
-            <section className="kb-detail-block">
-              <div className="kb-detail-block-label"><IconListPenOutlineRegular />{t('fieldDescription')}</div>
-              <p className="kb-detail-block-body">{card.description}</p>
-            </section>
-          )}
-          {present.map(section => (
-            <section key={section.label} className="kb-detail-block">
-              <div className="kb-detail-block-label">{section.icon}{section.label}</div>
-              <p className="kb-detail-block-body">{section.value}</p>
-            </section>
-          ))}
-          {!hasDescription && present.length === 0 && (
-            <p className="kb-detail-empty">{t('detailEmpty')}</p>
-          )}
-          <div className="kb-detail-foot">
-            {card.sourceSessionId !== undefined && onOpenSession !== undefined && (
-              <button
-                type="button"
-                className="kb-source-btn"
-                onClick={() => onOpenSession(card.sourceSessionId as string)}
+          {editing
+            ? (
+              <form
+                ref={formRef}
+                tabIndex={-1}
+                className="kb-edit-form"
+                aria-label={t('editTitle')}
+                aria-busy={saving || undefined}
+                onSubmit={submitEdit}
               >
-                <IconQueueOutlineRegular />
-                <span>{t('sourceSession')}</span>
-              </button>
+                <div className="kb-edit-field">
+                  <label className="kb-edit-label" htmlFor={formId + '-title'}>{t('fieldTitle')}</label>
+                  <Input
+                    id={formId + '-title'}
+                    ref={titleRef}
+                    className="kb-edit-title"
+                    value={draft.title}
+                    disabled={saving}
+                    data-modal-autofocus=""
+                    aria-invalid={titleBlank || undefined}
+                    aria-describedby={formId + '-title-hint'}
+                    onChange={event => setDraft(current => ({ ...current, title: event.target.value }))}
+                  />
+                  <p className="kb-edit-hint kb-edit-title-hint" id={formId + '-title-hint'}>
+                    {titleBlank ? t('editTitleRequired') : t('editTitleHint')}
+                  </p>
+                </div>
+                <div className="kb-edit-field">
+                  <label className="kb-edit-label" htmlFor={formId + '-description'}>{t('fieldDescription')}</label>
+                  <textarea
+                    id={formId + '-description'}
+                    className="kb-edit-textarea kb-edit-description"
+                    rows={3}
+                    value={draft.description}
+                    disabled={saving}
+                    aria-describedby={formId + '-description-hint'}
+                    onChange={event => setDraft(current => ({ ...current, description: event.target.value }))}
+                  />
+                  <p className="kb-edit-hint" id={formId + '-description-hint'}>{t('editDescriptionHint')}</p>
+                </div>
+                <div className="kb-edit-field">
+                  <label className="kb-edit-label" htmlFor={formId + '-summary'}>{t('fieldSummary')}</label>
+                  <textarea
+                    id={formId + '-summary'}
+                    className="kb-edit-textarea kb-edit-summary"
+                    rows={4}
+                    value={draft.summary}
+                    disabled={saving}
+                    aria-describedby={formId + '-summary-hint'}
+                    onChange={event => setDraft(current => ({ ...current, summary: event.target.value }))}
+                  />
+                  <p className="kb-edit-hint" id={formId + '-summary-hint'}>{t('editSummaryHint')}</p>
+                </div>
+                <div className="kb-edit-field">
+                  <label className="kb-edit-label" htmlFor={formId + '-rationale'}>{t('fieldRationale')}</label>
+                  <textarea
+                    id={formId + '-rationale'}
+                    className="kb-edit-textarea kb-edit-rationale"
+                    rows={4}
+                    value={draft.rationale}
+                    disabled={saving}
+                    aria-describedby={formId + '-rationale-hint'}
+                    onChange={event => setDraft(current => ({ ...current, rationale: event.target.value }))}
+                  />
+                  <p className="kb-edit-hint" id={formId + '-rationale-hint'}>{t('editRationaleHint')}</p>
+                </div>
+                <div className="kb-edit-field">
+                  <label className="kb-edit-label" htmlFor={formId + '-rejected'}>{t('fieldRejected')}</label>
+                  <textarea
+                    id={formId + '-rejected'}
+                    className="kb-edit-textarea kb-edit-rejected"
+                    rows={4}
+                    value={draft.rejected}
+                    disabled={saving}
+                    aria-describedby={formId + '-rejected-hint'}
+                    onChange={event => setDraft(current => ({ ...current, rejected: event.target.value }))}
+                  />
+                  <p className="kb-edit-hint" id={formId + '-rejected-hint'}>{t('editRejectedHint')}</p>
+                </div>
+                <div className="kb-edit-row">
+                  <div className="kb-edit-field kb-edit-field-status">
+                    <label className="kb-edit-label" htmlFor={formId + '-status'}>{t('fieldStatus')}</label>
+                    <select
+                      id={formId + '-status'}
+                      className="kb-edit-select"
+                      value={draft.status}
+                      disabled={saving}
+                      aria-describedby={formId + '-status-hint'}
+                      onChange={event => setDraft(current => ({ ...current, status: event.target.value as CardStatus }))}
+                    >
+                      {STATUSES.map(status => (
+                        <option key={status} value={status}>{statusLabel(status, t)}</option>
+                      ))}
+                    </select>
+                    <p className="kb-edit-hint" id={formId + '-status-hint'}>{t('editStatusHint')}</p>
+                  </div>
+                  <div className="kb-edit-field">
+                    <label className="kb-edit-label" htmlFor={formId + '-tags'}>{t('fieldTags')}</label>
+                    <Input
+                      id={formId + '-tags'}
+                      className="kb-edit-tags"
+                      value={draft.tags}
+                      disabled={saving}
+                      placeholder={t('editTagsPlaceholder')}
+                      aria-describedby={formId + '-tags-hint'}
+                      onChange={event => setDraft(current => ({ ...current, tags: event.target.value }))}
+                    />
+                    <p className="kb-edit-hint" id={formId + '-tags-hint'}>{t('editTagsHint')}</p>
+                  </div>
+                </div>
+                {confirmDiscard && (
+                  <div className="kb-edit-confirm" role="group" aria-labelledby={formId + '-discard-label'}>
+                    <p className="kb-edit-confirm-text" id={formId + '-discard-label'}>{t('editDiscardPrompt')}</p>
+                    <div className="kb-edit-confirm-actions">
+                      <Button
+                        ref={keepEditingRef}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-describedby={formId + '-discard-label'}
+                        onClick={() => {
+                          setConfirmDiscard(false)
+                          // The focused button unmounts with the prompt; move
+                          // focus back to the first field, never <body>.
+                          requestAnimationFrame(() => { titleRef.current?.focus() })
+                        }}
+                      >
+                        {t('editKeepEditing')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setConfirmDiscard(false)
+                          onClose()
+                        }}
+                      >
+                        {t('editDiscard')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                <p
+                  ref={errorRef}
+                  className="kb-edit-error kb-error"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  tabIndex={-1}
+                >
+                  {saveError ?? ''}
+                </p>
+                <div className="kb-edit-actions">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="kb-edit-cancel"
+                    disabled={saving}
+                    onClick={cancelEdit}
+                  >
+                    {t('editCancel')}
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    className="kb-edit-save"
+                    icon={<IconCheckOutlineRegular />}
+                    disabled={saving}
+                  >
+                    {saving ? t('editSaving') : t('editSave')}
+                  </Button>
+                </div>
+              </form>
+            )
+            : (
+              <>
+                {hasDescription && (
+                  <section className="kb-detail-block">
+                    <div className="kb-detail-block-label"><IconListPenOutlineRegular />{t('fieldDescription')}</div>
+                    <p className="kb-detail-block-body">{card.description}</p>
+                  </section>
+                )}
+                {present.map(section => (
+                  <section key={section.label} className="kb-detail-block">
+                    <div className="kb-detail-block-label">{section.icon}{section.label}</div>
+                    <p className="kb-detail-block-body">{section.value}</p>
+                  </section>
+                ))}
+                {!hasDescription && present.length === 0 && (
+                  <p className="kb-detail-empty">{t('detailEmpty')}</p>
+                )}
+                <div className="kb-detail-foot">
+                  {card.sourceSessionId !== undefined && onOpenSession !== undefined && (
+                    <button
+                      type="button"
+                      className="kb-source-btn"
+                      onClick={() => onOpenSession(card.sourceSessionId as string)}
+                    >
+                      <IconQueueOutlineRegular />
+                      <span>{t('sourceSession')}</span>
+                    </button>
+                  )}
+                  <span className="kb-detail-times">
+                    {t('detailCreated', { time: formatTime(card.createdAt) })}
+                    {card.updatedAt !== card.createdAt && ' · ' + t('detailUpdated', { time: formatTime(card.updatedAt) })}
+                  </span>
+                </div>
+              </>
             )}
-            <span className="kb-detail-times">
-              {t('detailCreated', { time: formatTime(card.createdAt) })}
-              {card.updatedAt !== card.createdAt && ` · ${t('detailUpdated', { time: formatTime(card.updatedAt) })}`}
-            </span>
-          </div>
+          {/* Mounted in both modes so a successful save updates an existing
+              live region instead of inserting a new one (some screen readers
+              skip the initial content of a freshly mounted role=status). */}
+          <p className="kb-edit-saved" role="status" aria-live="polite" aria-atomic="true">
+            {savedNotice ? t('editSaved') : ''}
+          </p>
         </div>
       </div>
     </Modal>

@@ -343,6 +343,65 @@ body .kb-detail-modal { width: min(560px, 100%); }
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
+/* Detail head actions: the Edit button sits beside the close control. */
+.kb-detail-head-actions {
+  display: flex; align-items: center; gap: 8px; flex: none;
+}
+.kb-detail-edit { white-space: nowrap; }
+/* In-place edit mode: a labeled form over the same seven fields the card
+   stores. The form owns its actions so Enter submits and Save/Cancel stay in
+   one focus group. */
+.kb-edit-intro {
+  margin: 0; font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.kb-edit-form { display: flex; flex-direction: column; gap: 14px; }
+.kb-edit-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.kb-edit-title,
+.kb-edit-tags { width: 100%; }
+.kb-edit-label {
+  font-size: 12px; line-height: 18px; font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+}
+.kb-edit-textarea {
+  width: 100%; box-sizing: border-box; resize: vertical;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit; font-size: 13px; line-height: 20px;
+}
+.kb-edit-textarea:focus,
+.kb-edit-select:focus { outline: none; border-color: var(--dsw-alias-border-l3); }
+.kb-edit-textarea:disabled,
+.kb-edit-select:disabled { opacity: 0.6; cursor: not-allowed; }
+.kb-edit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 160px) minmax(0, 1fr);
+  gap: 12px; align-items: start;
+}
+.kb-edit-select {
+  height: 32px; box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px;
+  padding: 0 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit; font-size: 13px;
+}
+.kb-edit-hint {
+  margin: 0; font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.kb-edit-error {
+  margin: 0; padding: 8px 10px; text-align: left;
+  font-size: 12px; line-height: 18px;
+  border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+.kb-edit-actions {
+  display: flex; justify-content: flex-end; gap: 8px;
+  padding-top: 4px;
+}
 .kb-detail-scroll {
   display: flex; flex-direction: column; gap: 16px;
   overflow-y: auto;
@@ -382,6 +441,33 @@ body .kb-detail-modal { width: min(560px, 100%); }
   font-size: 11px; line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
+/* Edit-mode a11y details. Appended after the shared .kb-error rule so the
+   inline save error keeps the compact form layout instead of the page-level
+   24px centered error block. */
+.kb-edit-error.kb-error {
+  padding: 8px 10px; text-align: left;
+  border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+.kb-edit-error:empty { display: none; }
+.kb-edit-error:focus-visible { outline: 2px solid var(--dsw-alias-border-l3); outline-offset: 2px; }
+.kb-edit-form:focus { outline: none; }
+.kb-detail-close:disabled { opacity: 0.5; cursor: not-allowed; }
+.kb-edit-confirm {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+.kb-edit-confirm-text { margin: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
+.kb-edit-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.kb-edit-saved {
+  margin: 0; font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-button-primary-fill);
+}
+.kb-edit-saved:empty { display: none; }
+.kb-notice:empty { display: none; }
+.kb-spec-label label { font-weight: 600; color: var(--dsw-alias-label-tertiary); }
 `
 
 /**
