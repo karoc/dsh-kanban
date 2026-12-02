@@ -14,6 +14,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactNode, Ref } from 'react'
 import {
   Button,
+  IconArchiveOutlineRegular,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronLeftOutlineRegular,
@@ -36,13 +37,16 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { BoardKey } from './locales.ts'
 import {
+  buildArchiveCardUpdate,
   buildCardUpdate,
   cardCloseIntent,
   draftFromCard,
+  isArchiveDraftDirty,
   isBlankTitle,
   isDraftDirty,
 } from './card-edit.ts'
-import type { CardEditDraft, CardEditUpdate, CardSaveResult } from './card-edit.ts'
+import type { ArchiveCardUpdate, CardEditDraft, CardEditUpdate, CardSaveResult } from './card-edit.ts'
+import { buildArchiveView } from './archive-view.ts'
 import {
   DONE_PAGE_SIZE,
   EMPTY_FILTERS,
@@ -75,6 +79,33 @@ export interface BoardViewPayload {
   archived?: { count: number; path: string }
 }
 
+/** The archive view returned by GET /kanban/archive?cwd=. */
+export interface ArchiveViewPayload {
+  /** Absolute path of the .agents/notes/archive.json document. */
+  path: string
+  /** Every archived card, insertion order (the dialog orders them for display). */
+  archived: BoardCardView[]
+  /** Number of archived cards. */
+  count: number
+}
+
+/**
+ * Wire request body for POST /kanban/archive. Only `update` exists: the route
+ * has no restore/delete/re-archive op, and `status`, `id`, `createdAt` and
+ * `updatedAt` are rejected by the host, so the client never sends them.
+ */
+export interface ArchiveMutationBody {
+  cwd: string
+  op: 'update'
+  id: string
+  title?: string
+  description?: string
+  summary?: string
+  rationale?: string
+  rejected?: string
+  tags?: string[]
+}
+
 /** Wire mutation request body shared by every POST op. */
 export interface BoardMutationBody {
   cwd: string
@@ -98,6 +129,10 @@ export interface BoardApi {
   get: (cwd: string) => Promise<BoardViewPayload>
   /** POST one mutation and resolve with the fresh board. */
   mutate: (body: BoardMutationBody) => Promise<BoardViewPayload>
+  /** GET one workspace's archive (the Web repair surface for done history). */
+  getArchive: (cwd: string) => Promise<ArchiveViewPayload>
+  /** POST one archived-card edit and resolve with the fresh archive. */
+  updateArchive: (body: ArchiveMutationBody) => Promise<ArchiveViewPayload>
   /** GET the effective Agent Note spec for a workspace. */
   getSpec: (cwd: string) => Promise<NoteSpecView>
   /** POST spec overrides for a workspace. */
@@ -211,6 +246,13 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
   const [draftRationale, setDraftRationale] = useState('')
   const [draftRejected, setDraftRejected] = useState('')
   const [archivedNotice, setArchivedNotice] = useState<{ count: number; path: string } | undefined>(undefined)
+  // Archive dialog (done-history repair surface). The dialog is rendered only
+  // while open so its local filter/page state resets naturally; the data and
+  // the in-flight guard live here because the page owns the workspace.
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [archiveView, setArchiveView] = useState<ArchiveViewPayload | undefined>(undefined)
+  const [archiveLoading, setArchiveLoading] = useState(false)
+  const [archiveError, setArchiveError] = useState<string | undefined>(undefined)
   // Plain-text status for actions that remove content (e.g. a deleted card):
   // announced through a role=status live region, then cleared after a few
   // seconds. The user's focus is moved to the composer by removeCard.
@@ -234,6 +276,13 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
   // response for a previous workspace must never paint under the new picker.
   const requestSeq = useRef(0)
   const cwdRef = useRef<string | undefined>(undefined)
+  // Archive reads/writes carry their own sequence: a slow GET/POST for the
+  // previous workspace must never paint its cards (or its error) on the new one.
+  const archiveSeq = useRef(0)
+  // Stable focus target for the archive entry: Modal restores focus itself, but
+  // the explicit park keeps the contract true even when the close path races
+  // the modal's own restoration.
+  const archiveButtonRef = useRef<HTMLButtonElement>(null)
   // True while a card detail is in edit mode. The background poll is paused
   // while it is set, so a refresh that lands mid-edit cannot replace the card
   // the user is editing. (The draft itself lives in CardDetail; pausing keeps
@@ -306,6 +355,14 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
     // must not survive into the new workspace (cards are keyed by workspace id
     // too, so the Card unmounts; this is the defensive belt).
     editingRef.current = false
+    // The archive belongs to the workspace too: invalidate any in-flight read,
+    // drop the previous workspace's archive + error, and close the dialog. A
+    // late GET/POST for the old workspace is ignored by the sequence guard.
+    archiveSeq.current += 1
+    setArchiveOpen(false)
+    setArchiveView(undefined)
+    setArchiveError(undefined)
+    setArchiveLoading(false)
     void refresh()
   }, [refresh])
 
@@ -376,6 +433,68 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
       setCards(sorted)
       setPath(board.path)
       setArchivedNotice(board.archived)
+      return { ok: true }
+    } catch (cause) {
+      if (cwdRef.current !== cwd) return { ok: false, error: '', cancelled: true }
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
+    }
+  }, [api, cwd])
+
+  /**
+   * Load the current workspace's archive through GET /kanban/archive.
+   *
+   * A broken archive document (invalid JSON / unrecognized shape) fails loud on
+   * the host; this side then clears the view and shows the error instead of a
+   * half-rendered list. The sequence + cwd guards mean a response from a
+   * previous workspace can never paint on the new one.
+   */
+  const loadArchive = useCallback(async (): Promise<void> => {
+    if (cwd === undefined) return
+    const seq = ++archiveSeq.current
+    setArchiveLoading(true)
+    setArchiveError(undefined)
+    try {
+      const view = await api.getArchive(cwd)
+      if (seq !== archiveSeq.current || cwdRef.current !== cwd) return
+      setArchiveView(view)
+    } catch (cause) {
+      if (seq !== archiveSeq.current || cwdRef.current !== cwd) return
+      // Fail loud and render nothing: an unreadable archive must not look like
+      // an empty one, and must never show a partially parsed card list.
+      setArchiveView(undefined)
+      setArchiveError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (seq === archiveSeq.current) setArchiveLoading(false)
+    }
+  }, [api, cwd])
+
+  const openArchive = useCallback((): void => {
+    setArchiveOpen(true)
+    setArchiveView(undefined)
+    setArchiveError(undefined)
+    void loadArchive()
+  }, [loadArchive])
+
+  const closeArchive = useCallback((): void => {
+    setArchiveOpen(false)
+    // Modal's own return-focus targets the invoking control; this explicit park
+    // keeps the same guarantee when a close path lands outside that mechanism.
+    requestAnimationFrame(() => { archiveButtonRef.current?.focus() })
+  }, [])
+
+  /**
+   * Persist one archived-card edit through POST /kanban/archive {op:'update'}.
+   * The workspace is captured at call time: a save that resolves after the user
+   * switched workspaces is reported as cancelled and paints nothing.
+   */
+  const saveArchiveEdit = useCallback(async (id: string, update: ArchiveCardUpdate): Promise<CardSaveResult> => {
+    if (cwd === undefined) return { ok: false, error: 'kanban: no workspace selected' }
+    try {
+      const view = await api.updateArchive({ cwd, op: 'update', id, ...update })
+      if (cwdRef.current !== cwd) return { ok: false, error: '', cancelled: true }
+      // The fresh archive is authoritative: the list (and the open detail, whose
+      // card is looked up by id) re-renders from it.
+      setArchiveView(view)
       return { ok: true }
     } catch (cause) {
       if (cwdRef.current !== cwd) return { ok: false, error: '', cancelled: true }
@@ -485,11 +604,15 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
           />
         )}
         {error !== undefined && <p className="kb-error" role="alert">{error}</p>}
-        {archivedNotice !== undefined && (
-          <p className="kb-archived" role="status" aria-live="polite">
-            {t('archivedNotice', { count: String(archivedNotice.count), path: archivedNotice.path })}
-          </p>
-        )}
+        {/* Permanently mounted: an auto-archive mutates the text of an existing
+            polite live region, which is what screen readers announce. Mounting
+            the region only when the notice exists made that announcement
+            unreliable (some readers skip a freshly inserted role=status). */}
+        <p className="kb-archived" role="status" aria-live="polite" aria-atomic="true">
+          {archivedNotice === undefined
+            ? ''
+            : t('archivedNotice', { count: String(archivedNotice.count), path: archivedNotice.path })}
+        </p>
         {/* Mounted permanently so a text update announces; :empty hides it. */}
         <p className="kb-archived kb-notice" role="status" aria-live="polite" aria-atomic="true">
           {notice ?? ''}
@@ -526,6 +649,20 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                 {(view.narrowed || statusFilter !== 'all') && (
                   <Button variant="ghost" size="sm" onClick={clearFilters}>{t('filterClear')}</Button>
                 )}
+                {/* The archive is a repair surface for done history: a visible,
+                    focusable toolbar control with a name that says what it opens
+                    (not an icon-only affordance). */}
+                <Button
+                  ref={archiveButtonRef}
+                  variant="outline"
+                  size="sm"
+                  className="kb-toolbar-archive"
+                  icon={<IconArchiveOutlineRegular />}
+                  aria-label={t('archiveOpenAria')}
+                  onClick={openArchive}
+                >
+                  {t('archiveOpen')}
+                </Button>
               </div>
               <div className={`kb-columns${statusFilter === 'all' ? '' : ' kb-columns-single'}`}>
                 {columns.map(status => (
@@ -642,6 +779,19 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                 </div>
               </div>
               {cwd !== undefined && <NoteSpecEditor api={api} cwd={cwd} t={t} />}
+              {archiveOpen && (
+                <ArchiveDialog
+                  t={t}
+                  view={archiveView}
+                  loading={archiveLoading}
+                  error={archiveError}
+                  onClose={closeArchive}
+                  onRetry={() => { void loadArchive() }}
+                  onSave={saveArchiveEdit}
+                  onEditingChange={handleEditingChange}
+                  onOpenSession={openSession}
+                />
+              )}
             </>
           )}
       </div>
@@ -721,12 +871,16 @@ function NoteSpecEditor(props: { api: BoardApi; cwd: string; t: BoardPageProps['
 
   return (
     <section className="kb-spec">
+      {/* The panel only exists while expanded, so aria-controls is only
+          declared while there is a real target: a collapsed disclosure that
+          references a missing id is an ARIA violation (some AT treat the
+          dangling reference as the control being unavailable). */}
       <button
         type="button"
         className="kb-spec-toggle"
         onClick={() => setOpen(v => !v)}
         aria-expanded={open}
-        aria-controls="kb-spec-panel"
+        aria-controls={open ? 'kb-spec-panel' : undefined}
       >
         <span>{t('specTitle')}</span>
         {spec !== undefined && spec.hasOverrides && <span className="kb-spec-active">{t('specOverrideActive')}</span>}
@@ -836,6 +990,246 @@ function WorkspacePicker(props: {
         </button>
       )}
     />
+  )
+}
+
+/**
+ * The archive dialog: done-history repair surface.
+ *
+ * Loads only when opened (GET /kanban/archive), lists every archived card with
+ * search + exact tag filter + 20-card pages, and opens the SAME detail/editor
+ * the live board uses — in archive mode, where status is immutable history and
+ * the save goes through POST /kanban/archive {op:'update'}. There is deliberately
+ * no restore, delete, or re-archive control: editing the archive must never move
+ * cards between the board and the archive.
+ *
+ * A broken archive document fails loud: the host refuses to parse it, this
+ * dialog renders ONLY the role=alert error (with the document path) and focuses
+ * it, so a half-parsed card list can never look like a real archive.
+ */
+function ArchiveDialog(props: {
+  t: BoardPageProps['t']
+  view: ArchiveViewPayload | undefined
+  loading: boolean
+  error: string | undefined
+  onClose: () => void
+  onRetry: () => void
+  onSave: (id: string, update: ArchiveCardUpdate) => Promise<CardSaveResult>
+  onEditingChange: (editing: boolean) => void
+  onOpenSession?: (sessionId: string) => void
+}) {
+  const { t, view, loading, error, onClose, onRetry, onSave, onEditingChange, onOpenSession } = props
+  // Filters and the page window are dialog-local: the dialog unmounts when it
+  // closes (BoardPage renders it conditionally), so the next opening starts at
+  // page 1 of the unfiltered archive instead of somewhere in the previous view.
+  const [query, setQuery] = useState('')
+  const [tag, setTag] = useState<string | undefined>(undefined)
+  const [page, setPage] = useState(1)
+  const [detail, setDetail] = useState<{ id: string; editing: boolean } | undefined>(undefined)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const focusedOnLoad = useRef(false)
+
+  const changeQuery = useCallback((value: string): void => {
+    setQuery(value)
+    setPage(1)
+  }, [])
+  const changeTag = useCallback((value: string | undefined): void => {
+    setTag(value)
+    setPage(1)
+  }, [])
+  const clearFilters = useCallback((): void => {
+    setQuery('')
+    setTag(undefined)
+    setPage(1)
+  }, [])
+  const result = useMemo(
+    () => view === undefined ? undefined : buildArchiveView(view.archived, { query, tag }, page),
+    [view, query, tag, page],
+  )
+
+  // A fail-loud archive error is the only content on screen: announce it and
+  // move focus there rather than leaving focus on the header's close button.
+  useEffect(() => {
+    if (error === undefined) return
+    errorRef.current?.focus()
+  }, [error])
+
+  // The first clean load moves focus from the header close button into the
+  // dialog body (the search field). A later save must not steal focus again.
+  useEffect(() => {
+    if (focusedOnLoad.current || view === undefined || error !== undefined) return
+    focusedOnLoad.current = true
+    const frame = requestAnimationFrame(() => { searchRef.current?.focus() })
+    return () => cancelAnimationFrame(frame)
+  }, [view, error])
+
+  const detailCard = detail === undefined || view === undefined
+    ? undefined
+    : view.archived.find(card => card.id === detail.id)
+  const openDetail = (card: BoardCardView, editing: boolean): void => {
+    setDetail({ id: card.id, editing })
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={t('archiveTitle')}
+      closeLabel={t('close')}
+      className="kb-archive-modal"
+    >
+      <div className="kb-archive-body">
+        {loading && <p className="kb-loading" role="status" aria-live="polite">{t('archiveLoading')}</p>}
+        {!loading && error !== undefined && (
+          <>
+            <p
+              ref={errorRef}
+              tabIndex={-1}
+              className="kb-error kb-archive-error"
+              role="alert"
+            >
+              {t('archiveLoadFailed', { error })}
+            </p>
+            <div className="kb-archive-pager">
+              <Button variant="outline" size="sm" onClick={onRetry}>{t('archiveRetry')}</Button>
+            </div>
+          </>
+        )}
+        {!loading && error === undefined && view !== undefined && result !== undefined && (
+          <>
+            <p className="kb-archive-summary">
+              {t('archiveSummary', { count: String(view.count), path: view.path })}
+            </p>
+            <p className="kb-archive-note">{t('archiveIntro')}</p>
+            <div className="kb-archive-controls">
+              <Input
+                ref={searchRef}
+                className="kb-archive-search"
+                value={query}
+                placeholder={t('archiveSearchPlaceholder')}
+                aria-label={t('archiveSearchPlaceholder')}
+                data-modal-autofocus=""
+                onChange={event => changeQuery(event.target.value)}
+              />
+              <label className="kb-archive-tag" htmlFor="kb-archive-tag-filter">{t('archiveFilterTag')}</label>
+              <select
+                id="kb-archive-tag-filter"
+                className="kb-edit-select kb-archive-tag-select"
+                value={tag ?? ''}
+                onChange={event => changeTag(event.target.value === '' ? undefined : event.target.value)}
+              >
+                <option value="">{t('archiveFilterAllTags')}</option>
+                {result.tags.map(entry => (
+                  <option key={entry.tag} value={entry.tag}>{entry.tag} ({entry.count})</option>
+                ))}
+              </select>
+              {result.narrowed && (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>{t('archiveClearFilters')}</Button>
+              )}
+            </div>
+            {/* Mounted for the life of the dialog so paging/filtering updates an
+                existing polite live region instead of inserting a new one. */}
+            <p className="kb-archive-status" role="status" aria-live="polite" aria-atomic="true">
+              {t('archiveShowing', {
+                page: String(result.page),
+                pages: String(result.pageCount),
+                n: String(result.total),
+              })}
+            </p>
+            {view.count === 0 && <p className="kb-empty" role="status" aria-live="polite">{t('archiveEmpty')}</p>}
+            {view.count > 0 && result.total === 0 && (
+              <p className="kb-empty" role="status" aria-live="polite">{t('archiveNoMatches')}</p>
+            )}
+            {result.items.length > 0 && (
+              <ul className="kb-archive-list">
+                {result.items.map(card => (
+                  <li key={card.id} className="kb-archive-card" data-archive-card-id={card.id}>
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className="kb-archive-card-hit"
+                      aria-label={t('archiveViewForCard', { title: card.title })}
+                      aria-haspopup="dialog"
+                      onClick={() => openDetail(card, false)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          openDetail(card, false)
+                        }
+                      }}
+                    >
+                      <h3 className="kb-archive-card-title">{card.title}</h3>
+                      <p className="kb-archive-card-meta">
+                        {t('detailUpdated', { time: formatTime(card.updatedAt) })}
+                        {' · '}
+                        {statusLabel(card.status, t)}
+                      </p>
+                      {card.description !== undefined && card.description !== '' && (
+                        <p className="kb-archive-card-desc">{card.description}</p>
+                      )}
+                      {card.tags.length > 0 && (
+                        <div className="kb-archive-card-tags">
+                          {card.tags.map(cardTag => <Pill key={cardTag}>{cardTag}</Pill>)}
+                        </div>
+                      )}
+                    </div>
+                    {/* Named with the card title: N identical "Edit" buttons are
+                        indistinguishable to a screen reader's element list. */}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="kb-archive-card-edit"
+                      icon={<IconEditOutlineRegular />}
+                      aria-label={t('archiveEditCard', { title: card.title })}
+                      onClick={() => openDetail(card, true)}
+                    >
+                      {t('edit')}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {result.pageCount > 1 && (
+              <div className="kb-archive-pager">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={result.page <= 1}
+                  onClick={() => setPage(result.page - 1)}
+                >
+                  {t('archivePrevPage')}
+                </Button>
+                <span className="kb-archive-pager-label">
+                  {t('archivePageOf', { page: String(result.page), pages: String(result.pageCount) })}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={result.page >= result.pageCount}
+                  onClick={() => setPage(result.page + 1)}
+                >
+                  {t('archiveNextPage')}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+      {detailCard !== undefined && detail !== undefined && (
+        <CardDetail
+          card={detailCard}
+          t={t}
+          open
+          mode="archive"
+          initialEditing={detail.editing}
+          onClose={() => setDetail(undefined)}
+          onOpenSession={onOpenSession}
+          onSave={onSave}
+          onEditingChange={onEditingChange}
+        />
+      )}
+    </Modal>
   )
 }
 
@@ -1018,6 +1412,46 @@ const Card = memo(function Card(props: {
   )
 })
 
+/** Shared detail-dialog props (board and archive editors). */
+interface CardDetailCommonProps {
+  card: BoardCardView
+  t: BoardPageProps['t']
+  open: boolean
+  onClose: () => void
+  onOpenSession?: (sessionId: string) => void
+  /**
+   * Open directly into edit mode (the archive list's per-row Edit action).
+   * Modal's initial-focus pass then lands on the form's first field, and the
+   * card is never shown as a read view first.
+   */
+  initialEditing?: boolean
+  /** Toggle the page's background poll while an edit is open. */
+  onEditingChange: (editing: boolean) => void
+}
+
+/**
+ * The board card detail dialog: read mode plus the in-place live-board editor.
+ * Save goes through POST /kanban/api {op:'update'} and may move the card's
+ * status.
+ */
+type BoardCardDetailProps = CardDetailCommonProps & {
+  mode?: 'board'
+  /** Persist the live-board draft (BoardPage owns the workspace guard). */
+  onSave: (id: string, update: CardEditUpdate) => Promise<CardSaveResult>
+}
+
+/**
+ * The archived-card detail dialog: the same reader and form, with two
+ * deliberate differences. Save goes through POST /kanban/archive {op:'update'}
+ * and NEVER sends status; the form shows the immutable status as a static row
+ * with the reason, and types its save callback with the archive payload.
+ */
+type ArchiveCardDetailProps = CardDetailCommonProps & {
+  mode: 'archive'
+  /** Persist the archive draft (BoardPage owns the workspace guard). */
+  onSave: (id: string, update: ArchiveCardUpdate) => Promise<CardSaveResult>
+}
+
 /**
  * The card detail dialog: a reading-friendly view of one card with an in-place
  * edit mode.
@@ -1026,22 +1460,13 @@ const Card = memo(function Card(props: {
  * the three what/why/rejected fields as labeled sections with full
  * (newline-preserving) content, plus the source session and created/updated
  * times. Edit mode replaces the body with a labeled form over the same seven
- * editable fields and saves through the page's existing api.mutate
- * ({op:'update'}). Headless modal — the plugin owns its header chrome so the
- * body can scroll independently.
+ * live-board fields (six archived fields — status is immutable history) and
+ * saves through the page's injected api. Headless modal — the plugin owns its
+ * header chrome so the body can scroll independently.
  */
-function CardDetail(props: {
-  card: BoardCardView
-  t: BoardPageProps['t']
-  open: boolean
-  onClose: () => void
-  onOpenSession?: (sessionId: string) => void
-  /** Persist the draft (BoardPage owns the workspace guard and the refresh). */
-  onSave: (id: string, update: CardEditUpdate) => Promise<CardSaveResult>
-  /** Toggle the page's background poll while an edit is open. */
-  onEditingChange: (editing: boolean) => void
-}) {
-  const { card, t, open, onClose, onOpenSession, onSave, onEditingChange } = props
+function CardDetail(props: BoardCardDetailProps | ArchiveCardDetailProps) {
+  const { card, t, open, onClose, onOpenSession, onEditingChange, initialEditing } = props
+  const archiveMode = props.mode === 'archive'
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
@@ -1062,7 +1487,11 @@ function CardDetail(props: {
   openRef.current = open
   const formId = `kb-edit-${card.id}`
   const titleBlank = isBlankTitle(draft)
-  const dirty = isDraftDirty(draft, card)
+  // Archive drafts never carry a changeable status: the status column is
+  // immutable history there, so dirtiness is measured over prose + tags only.
+  const dirty = archiveMode ? isArchiveDraftDirty(draft, card) : isDraftDirty(draft, card)
+  const editHeading = archiveMode ? t('archiveEditTitle') : t('editTitle')
+  const editIntro = archiveMode ? t('archiveEditIntro') : t('editIntro')
 
   // StrictMode runs setup -> cleanup -> setup; reset the flag on setup so a
   // save resolving after the simulated remount is not mistaken for unmounted.
@@ -1070,6 +1499,25 @@ function CardDetail(props: {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  // Opening straight into edit mode (an archive row's Edit action) is a state
+  // change at open time: the form must be mounted for Modal's initial-focus
+  // pass to find data-modal-autofocus, so this runs before the first paint and
+  // only once per opening (saving must return to the read view, not re-enter).
+  const initialEditApplied = useRef(false)
+  useEffect(() => {
+    if (!open) {
+      initialEditApplied.current = false
+      return
+    }
+    if (!archiveMode || initialEditing !== true || initialEditApplied.current) return
+    initialEditApplied.current = true
+    setDraft(draftFromCard(card))
+    setSaveError(undefined)
+    setSavedNotice(false)
+    setConfirmDiscard(false)
+    setEditing(true)
+  }, [open, archiveMode, initialEditing, card])
 
   // Pause the page's background poll for exactly as long as an edit is open.
   useEffect(() => {
@@ -1162,9 +1610,9 @@ function CardDetail(props: {
     event.preventDefault()
     if (savingRef.current) return
     // Empty title: the inline hint is already visible and the backend remains
-    // the authority that rejects the write (updateCard throws). Save stays
-    // enabled so a future host-side rule cannot silently diverge from the UI.
-    const update = buildCardUpdate(draft)
+    // the authority that rejects the write (updateCard / updateArchivedCard
+    // throw). Save stays enabled so a future host-side rule cannot silently
+    // diverge from the UI.
     // The focused Save button disables below, and a disabled focused control
     // drops focus to <body> in some browsers; park focus on the form first.
     formRef.current?.focus()
@@ -1172,7 +1620,11 @@ function CardDetail(props: {
     setSaveError(undefined)
     setSaving(true)
     void (async () => {
-      const result = await onSave(card.id, update)
+      // The route is chosen by mode, and the archive payload deliberately omits
+      // status (the host rejects it). One shared form, two wire contracts.
+      const result = props.mode === 'archive'
+        ? await props.onSave(card.id, buildArchiveCardUpdate(draft))
+        : await props.onSave(card.id, buildCardUpdate(draft))
       savingRef.current = false
       if (!mountedRef.current || !openRef.current) return
       setSaving(false)
@@ -1192,7 +1644,7 @@ function CardDetail(props: {
       // Keep the draft and the dialog open; the error region announces it.
       setSaveError(t('editSaveFailed', { error: result.error }))
     })()
-  }, [card.id, draft, onSave, t])
+  }, [card.id, draft, props, t])
   const sections: Array<{ label: string; value?: string; icon: ReactNode }> = [
     { label: t('fieldSummary'), value: card.summary, icon: <IconGoalOutlineRegular /> },
     { label: t('fieldRationale'), value: card.rationale, icon: <IconThinkOutlineRegular /> },
@@ -1204,7 +1656,7 @@ function CardDetail(props: {
     <Modal
       open={open}
       onClose={requestClose}
-      title={editing ? t('editTitle') : card.title}
+      title={editing ? editHeading : card.title}
       // headless: the plugin owns the header chrome (incl. the close button) —
       // closeLabel is rejected by ModalProps when headless, and unused by the
       // headless render path anyway.
@@ -1243,8 +1695,8 @@ function CardDetail(props: {
           {editing
             ? (
               <div className="kb-detail-head-text">
-                <h2 className="kb-detail-title">{t('editTitle')}</h2>
-                <p className="kb-edit-intro">{t('editIntro')}</p>
+                <h2 className="kb-detail-title">{editHeading}</h2>
+                <p className="kb-edit-intro">{editIntro}</p>
               </div>
             )
             : (
@@ -1290,7 +1742,7 @@ function CardDetail(props: {
                 ref={formRef}
                 tabIndex={-1}
                 className="kb-edit-form"
-                aria-label={t('editTitle')}
+                aria-label={editHeading}
                 aria-busy={saving || undefined}
                 onSubmit={submitEdit}
               >
@@ -1365,20 +1817,36 @@ function CardDetail(props: {
                 </div>
                 <div className="kb-edit-row">
                   <div className="kb-edit-field kb-edit-field-status">
-                    <label className="kb-edit-label" htmlFor={formId + '-status'}>{t('fieldStatus')}</label>
-                    <select
-                      id={formId + '-status'}
-                      className="kb-edit-select"
-                      value={draft.status}
-                      disabled={saving}
-                      aria-describedby={formId + '-status-hint'}
-                      onChange={event => setDraft(current => ({ ...current, status: event.target.value as CardStatus }))}
-                    >
-                      {STATUSES.map(status => (
-                        <option key={status} value={status}>{statusLabel(status, t)}</option>
-                      ))}
-                    </select>
-                    <p className="kb-edit-hint" id={formId + '-status-hint'}>{t('editStatusHint')}</p>
+                    {archiveMode
+                      ? (
+                        <>
+                          {/* Status is immutable archive history. Shown, labeled,
+                              and explained rather than hidden: a missing control
+                              would leave the reader guessing whether status is
+                              disabled or simply absent. */}
+                          <span className="kb-edit-label" id={formId + '-status-label'}>{t('fieldStatus')}</span>
+                          <p className="kb-edit-static" id={formId + '-status-value'}>{statusLabel(card.status, t)}</p>
+                          <p className="kb-edit-hint" id={formId + '-status-hint'}>{t('archiveStatusLocked')}</p>
+                        </>
+                      )
+                      : (
+                        <>
+                          <label className="kb-edit-label" htmlFor={formId + '-status'}>{t('fieldStatus')}</label>
+                          <select
+                            id={formId + '-status'}
+                            className="kb-edit-select"
+                            value={draft.status}
+                            disabled={saving}
+                            aria-describedby={formId + '-status-hint'}
+                            onChange={event => setDraft(current => ({ ...current, status: event.target.value as CardStatus }))}
+                          >
+                            {STATUSES.map(status => (
+                              <option key={status} value={status}>{statusLabel(status, t)}</option>
+                            ))}
+                          </select>
+                          <p className="kb-edit-hint" id={formId + '-status-hint'}>{t('editStatusHint')}</p>
+                        </>
+                      )}
                   </div>
                   <div className="kb-edit-field">
                     <label className="kb-edit-label" htmlFor={formId + '-tags'}>{t('fieldTags')}</label>

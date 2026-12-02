@@ -133,8 +133,11 @@ test('background polling is paused while a card edit is open', () => {
 test('a stale workspace save response never paints the new board', () => {
   const page = boardPageSource()
   const start = page.indexOf('const saveCardEdit')
-  const end = page.indexOf('const addCard')
-  assert.ok(start >= 0 && end > start, 'saveCardEdit must exist between applyMutation and addCard')
+  // The live-save slice ends where the archive loader begins: the archive save
+  // has its own (identical) pair of workspace guards, counted separately by
+  // scripts/archive-ui.spec.mjs.
+  const end = page.indexOf('const loadArchive')
+  assert.ok(start >= 0 && end > start, 'saveCardEdit must exist between applyMutation and loadArchive')
   const saveSource = page.slice(start, end)
   assert.ok(saveSource.includes("const board = await api.mutate({ cwd, op: 'update', id, ...update })"))
   const guard = "if (cwdRef.current !== cwd) return { ok: false, error: '', cancelled: true }"
@@ -209,7 +212,10 @@ test('card actions carry the card title in their accessible names', () => {
 
 test('Agent Note spec inputs are labeled without source text in the name', () => {
   const page = boardPageSource()
-  assert.ok(page.includes('aria-controls="kb-spec-panel"'))
+  // The panel only exists while expanded: declaring the relationship only then
+  // is what keeps a collapsed disclosure from pointing at a missing id.
+  assert.ok(page.includes("aria-controls={open ? 'kb-spec-panel' : undefined}"))
+  assert.ok(!page.includes('aria-controls="kb-spec-panel"'))
   assert.ok(page.includes('<div className="kb-spec-body" id="kb-spec-panel">'))
   for (const field of ['classes', 'format', 'definition']) {
     assert.ok(page.includes('id="kb-spec-' + field + '"'))

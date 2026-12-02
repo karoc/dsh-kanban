@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: 24
       - name: Run board-core unit tests
-        run: node --test scripts/board-core.spec.mjs scripts/workspace-pick.spec.mjs scripts/note-files.spec.mjs scripts/board-view.spec.mjs scripts/card-edit.spec.mjs
+        run: node --test scripts/board-core.spec.mjs scripts/workspace-pick.spec.mjs scripts/note-files.spec.mjs scripts/board-view.spec.mjs scripts/card-edit.spec.mjs scripts/archive-ui.spec.mjs
 
   # Full gate on Linux: build the plugin bundle, then run the self-contained
   # discipline audits. NOTE: the repo's other check scripts are intentionally
@@ -49,3 +49,5 @@ jobs:
         run: pnpm bundle
       - name: Card-discipline audit
         run: node scripts/check-card-discipline.mjs
+      - name: Accessibility contract gate
+        run: node scripts/check-a11y.mjs

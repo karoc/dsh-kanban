@@ -122,6 +122,42 @@ const scenarios = [
     },
   },
   {
+    name: 'archive page window regressed from 20 to 10',
+    command: 'node --test scripts/archive-ui.spec.mjs',
+    expect: /the archive pages 20 cards at a time/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/client/archive-view.ts')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace('export const ARCHIVE_PAGE_SIZE = 20', 'export const ARCHIVE_PAGE_SIZE = 10')
+      if (after === before) throw new Error('mutation did not apply — ARCHIVE_PAGE_SIZE is not declared in src/client/archive-view.ts')
+      writeFileSync(p, after)
+    },
+  },
+  {
+    name: 'broken-archive alert downgraded to a polite status',
+    command: 'node scripts/check-a11y.mjs',
+    expect: /broken archive must render/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/client/BoardPage.tsx')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace(/(className="kb-error kb-archive-error"\s+)role="alert"/, '$1role="status"')
+      if (after === before) throw new Error('mutation did not apply — the archive fail-loud alert is not in src/client/BoardPage.tsx')
+      writeFileSync(p, after)
+    },
+  },
+  {
+    name: 'auto-archive notice loses its atomic live-region contract',
+    command: 'node scripts/check-a11y.mjs',
+    expect: /auto-archive notice must be a permanently mounted/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/client/BoardPage.tsx')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace('className="kb-archived" role="status" aria-live="polite" aria-atomic="true"', 'className="kb-archived" role="status" aria-live="polite"')
+      if (after === before) throw new Error('mutation did not apply — the mounted archive notice is not in src/client/BoardPage.tsx')
+      writeFileSync(p, after)
+    },
+  },
+  {
     name: 'guarantee row loses its pinning assertion',
     command: 'node scripts/check-guarantees.mjs',
     expect: /no test title matches/,

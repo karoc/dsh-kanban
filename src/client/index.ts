@@ -27,7 +27,16 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import { BoardPage, type BoardApi, type BoardMutationBody, type BoardViewPayload, type NoteSpecMutation, type NoteSpecView } from './BoardPage.tsx'
+import {
+  BoardPage,
+  type ArchiveMutationBody,
+  type ArchiveViewPayload,
+  type BoardApi,
+  type BoardMutationBody,
+  type BoardViewPayload,
+  type NoteSpecMutation,
+  type NoteSpecView,
+} from './BoardPage.tsx'
 import { startCountsPolling, triggerCountsPoll } from './board-counts.ts'
 import { KanbanPanel, KanbanPanelIcon, type BoardPanelInjected } from './KanbanSurface.tsx'
 import { currentSessionId, recentWorkspaceId, type RecentSessionMeta, type SessionListLike } from './workspace-pick.ts'
@@ -59,6 +68,7 @@ export const inject = ['slots', 'locale', 'sessions', 'workspaces']
 function createBoardApi(): BoardApi {
   const endpoint = '/kanban/api'
   const specEndpoint = '/kanban/spec'
+  const archiveEndpoint = '/kanban/archive'
   const get = async (cwd: string): Promise<BoardViewPayload> => {
     const response = await fetch(`${endpoint}?cwd=${encodeURIComponent(cwd)}`)
     const body = await response.json() as { ok: boolean; error?: string } & Partial<BoardViewPayload>
@@ -88,6 +98,32 @@ function createBoardApi(): BoardApi {
       counts: body.counts as BoardViewPayload['counts'],
       ...body.archived === undefined ? {} : { archived: body.archived },
     }
+  }
+  // Archive read/edit: the Web repair surface for done-history cards. The
+  // fetch layer is deliberately strict — a response without the archive array
+  // or a numeric count is an error, never an empty archive (an unreadable
+  // archive must fail loud instead of looking like "no cards").
+  const getArchive = async (cwd: string): Promise<ArchiveViewPayload> => {
+    const response = await fetch(`${archiveEndpoint}?cwd=${encodeURIComponent(cwd)}`)
+    const body = await response.json() as { ok: boolean; error?: string } & Partial<ArchiveViewPayload>
+    if (!response.ok || body.ok !== true || !Array.isArray(body.archived)
+      || typeof body.count !== 'number' || typeof body.path !== 'string') {
+      throw new Error(body.error ?? `kanban: GET /kanban/archive failed with ${response.status}`)
+    }
+    return { path: body.path, archived: body.archived, count: body.count }
+  }
+  const updateArchive = async (payload: ArchiveMutationBody): Promise<ArchiveViewPayload> => {
+    const response = await fetch(archiveEndpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const body = await response.json() as { ok: boolean; error?: string } & Partial<ArchiveViewPayload>
+    if (!response.ok || body.ok !== true || !Array.isArray(body.archived)
+      || typeof body.count !== 'number' || typeof body.path !== 'string') {
+      throw new Error(body.error ?? `kanban: POST /kanban/archive failed with ${response.status}`)
+    }
+    return { path: body.path, archived: body.archived, count: body.count }
   }
   const getSpec = async (cwd: string): Promise<NoteSpecView> => {
     const response = await fetch(`${specEndpoint}?cwd=${encodeURIComponent(cwd)}`)
@@ -125,7 +161,7 @@ function createBoardApi(): BoardApi {
       overridesPath: body.overridesPath as string,
     }
   }
-  return { get, mutate, getSpec, setSpec }
+  return { get, mutate, getArchive, updateArchive, getSpec, setSpec }
 }
 
 /**
