@@ -27,9 +27,14 @@ const TOKEN_QUERY = 'token'
  * @returns the same page, positioned at the authenticated app.
  */
 export async function gotoApp(page, base) {
-  await page.goto(base, { waitUntil: 'domcontentloaded' })
+  const first = await page.goto(base, { waitUntil: 'domcontentloaded' })
   const body = await page.textContent('body').catch(() => '')
-  if (!body.includes('authentication required')) return page
+  // DSH 0.2.x serves its anonymous Remote login document at `/` with a 401;
+  // that page does not contain the older "authentication required" sentence.
+  // Gate on the HTTP status as well, or automation silently sits on the login
+  // page and every later locator fails (2026-12-03, DSH 0.29.3).
+  const gated = first?.status() === 401 || body.includes('authentication required')
+  if (!gated) return page
 
   // The launch URL itself may carry `?token=` (DSH_GUI_URL) — prefer it.
   const token = process.env.DSH_WEB_TOKEN
@@ -40,10 +45,10 @@ export async function gotoApp(page, base) {
       + `token from the dsh web launch URL, or pass the full URL via DSH_GUI_URL (got ${base}).`,
     )
   }
-  await page.goto(`${new URL(base).origin}/?${TOKEN_QUERY}=${encodeURIComponent(token)}`, { waitUntil: 'domcontentloaded' })
+  const authenticated = await page.goto(`${new URL(base).origin}/?${TOKEN_QUERY}=${encodeURIComponent(token)}`, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1200)
   const after = await page.textContent('body').catch(() => '')
-  if (after.includes('authentication required')) {
+  if (authenticated?.status() === 401 || after.includes('authentication required')) {
     throw new Error('auth handshake did not produce a session — DSH_WEB_TOKEN may be stale')
   }
   return page

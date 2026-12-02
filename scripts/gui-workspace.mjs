@@ -92,3 +92,35 @@ export async function pickWorkspace(page, title) {
   await item.click()
   await page.waitForTimeout(1000)
 }
+
+/**
+ * Whether the board file reported by the host is exactly the KANBAN.json at
+ * the root of `fixtureRoot`. Host paths use Windows separators when the GUI is
+ * a Windows process, so separators are normalized and the comparison is
+ * case-insensitive (Windows paths are); the exact file (not merely a path
+ * inside the directory) is required so a sibling with a shared prefix cannot
+ * pass (`…-self-abc-evil` vs `…-self-abc`).
+ * @param {string} boardFile
+ * @param {string} fixtureRoot
+ * @returns {boolean}
+ */
+export function boardMatchesFixture(boardFile, fixtureRoot) {
+  const normalize = (value) => String(value).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return normalize(boardFile) === normalize(fixtureRoot) + '/kanban.json'
+}
+
+/**
+ * Refuse to run a destructive GUI fixture test against a board outside its
+ * fixture workspace. The edit acceptance test seeds, edits and deletes cards
+ * through the real GUI; if the workspace picker resolved the user's real
+ * workspace instead, that test would write their KANBAN.json. This throws
+ * instead of trusting the picker result.
+ * @param {string} boardFile - the board path parsed from the page header.
+ * @param {string} fixtureRoot - the fixture workspace root the test created.
+ * @returns {void}
+ */
+export function assertFixtureBoard(boardFile, fixtureRoot) {
+  if (!boardMatchesFixture(boardFile, fixtureRoot)) {
+    throw new Error('refusing to edit a board outside the fixture workspace: board=' + String(boardFile) + ' fixture=' + String(fixtureRoot))
+  }
+}

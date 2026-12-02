@@ -43,3 +43,6 @@ when a title disappears, so a guarantee cannot be quietly dropped.
 | G33 | 归档写入与实时看板**共用同一把锁**（并发编辑不丢更新） | `updateArchivedCard waits for the live board lock before writing` |
 | G34 | 归档卡编辑**永不删卡、不重新归档、不写 KANBAN.json** | `updateArchivedCard never deletes cards, never re-archives and never writes KANBAN.json` |
 | G35 | 归档卡编辑拒绝空标题，且失败时归档不变 | `updateArchivedCard rejects an empty title and leaves the archive untouched` |
+| G36 | 归档为空 / 筛选无结果时，同一时刻**只有一个** polite live region 播报（不会双重播报） | `the empty archive announces through exactly one live region` |
+| G37 | 修改状态导致卡片换列时，打开的详情弹窗**不关闭**（编辑状态保持，焦点回到 Edit） | `the live detail is owned by the page so a status change keeps it mounted` |
+| G38 | GUI 编辑验收只在**自己创建的 fixture workspace** 写入，绝不写真实 `KANBAN.json` | `the edit verifier runs in a workspace it created, not the real one` |

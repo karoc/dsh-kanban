@@ -253,6 +253,12 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
   const [archiveView, setArchiveView] = useState<ArchiveViewPayload | undefined>(undefined)
   const [archiveLoading, setArchiveLoading] = useState(false)
   const [archiveError, setArchiveError] = useState<string | undefined>(undefined)
+  // The ONE open live-board detail dialog. Owned here rather than by Card:
+  // changing a card's status moves it to another column, which unmounts that
+  // card's subtree — a Card-owned dialog would close (and drop its draft)
+  // exactly when the user saves a status change. The card is looked up by id
+  // from the current board, so the dialog follows the card across columns.
+  const [detail, setDetail] = useState<{ id: string; editing: boolean } | undefined>(undefined)
   // Plain-text status for actions that remove content (e.g. a deleted card):
   // announced through a role=status live region, then cleared after a few
   // seconds. The user's focus is moved to the composer by removeCard.
@@ -363,6 +369,9 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
     setArchiveView(undefined)
     setArchiveError(undefined)
     setArchiveLoading(false)
+    // The live detail belongs to the workspace too: the card ids of the old
+    // board mean nothing here, and its dialog must not survive the switch.
+    setDetail(undefined)
     void refresh()
   }, [refresh])
 
@@ -439,6 +448,16 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
       return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
     }
   }, [api, cwd])
+
+  /** Open one live card's detail; the page owns the single dialog. */
+  const openDetail = useCallback((card: BoardCardView): void => {
+    setDetail({ id: card.id, editing: false })
+  }, [])
+
+  /** Close the live detail dialog (the dialog itself owns draft confirmation). */
+  const closeDetail = useCallback((): void => {
+    setDetail(undefined)
+  }, [])
 
   /**
    * Load the current workspace's archive through GET /kanban/archive.
@@ -547,6 +566,12 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
   // the done column. Cheap at the audited 108 cards, and memoized so a 15 s
   // background poll that changed nothing does not rebuild it.
   const view = useMemo(() => buildBoardView(cards, filters, donePages), [cards, filters, donePages])
+  // Resolve the open detail by id from the CURRENT cards, never from the
+  // filtered view: a status change to another column, a filter change, or a
+  // background poll must not close the dialog the user is reading/editing.
+  const liveDetailCard = detail === undefined
+    ? undefined
+    : cards.find(card => card.id === detail.id)
   // A changed filter gets its own done window (page 1), or the previous page
   // count would make the new result set start scrolled past its first page.
   useEffect(() => { setDonePages(1) }, [query, statusFilter, tagFilter])
@@ -686,8 +711,7 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                           onOpenSession={openSession}
                           onTagClick={toggleTag}
                           activeTag={tagFilter}
-                          onSave={saveCardEdit}
-                          onEditingChange={handleEditingChange}
+                          onOpenDetail={openDetail}
                         />
                       ))}
                     </div>
@@ -713,6 +737,23 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
                   </section>
                 ))}
               </div>
+              {/* One detail dialog for the whole board, outside the column
+                  subtrees: a status change moves the Card between columns, and
+                  a Card-owned dialog unmounted with it. Rendering it here keeps
+                  the dialog (and an in-place edit draft) mounted, and focus can
+                  return to Edit after the save. */}
+              {liveDetailCard !== undefined && detail !== undefined && (
+                <CardDetail
+                  card={liveDetailCard}
+                  t={t}
+                  open
+                  initialEditing={detail.editing}
+                  onClose={closeDetail}
+                  onOpenSession={openSession}
+                  onSave={saveCardEdit}
+                  onEditingChange={handleEditingChange}
+                />
+              )}
               {cards.length === 0 && <p className="kb-empty" role="status" aria-live="polite">{t('empty')}</p>}
               {cards.length > 0 && visibleMatches === 0 && (
                 <p className="kb-empty" role="status" aria-live="polite">{t('noMatches')}</p>
@@ -1128,18 +1169,26 @@ function ArchiveDialog(props: {
                 <Button variant="ghost" size="sm" onClick={clearFilters}>{t('archiveClearFilters')}</Button>
               )}
             </div>
-            {/* Mounted for the life of the dialog so paging/filtering updates an
-                existing polite live region instead of inserting a new one. */}
+            {/* ONE mounted polite live region for the whole result state:
+                paging, an empty archive, and an empty filter all announce
+                through it. The visible hints below are deliberately NOT live
+                regions — two simultaneous announcements of the same moment
+                ("showing 0" + "no archived cards") are what screen readers
+                double-announced before 0.2.17. Mounted for the life of the
+                dialog so filtering updates an existing region instead of
+                inserting a new one. */}
             <p className="kb-archive-status" role="status" aria-live="polite" aria-atomic="true">
-              {t('archiveShowing', {
-                page: String(result.page),
-                pages: String(result.pageCount),
-                n: String(result.total),
-              })}
+              {view.count === 0
+                ? t('archiveEmpty')
+                : t('archiveShowing', {
+                  page: String(result.page),
+                  pages: String(result.pageCount),
+                  n: String(result.total),
+                })}
             </p>
-            {view.count === 0 && <p className="kb-empty" role="status" aria-live="polite">{t('archiveEmpty')}</p>}
+            {view.count === 0 && <p className="kb-empty kb-archive-empty">{t('archiveEmpty')}</p>}
             {view.count > 0 && result.total === 0 && (
-              <p className="kb-empty" role="status" aria-live="polite">{t('archiveNoMatches')}</p>
+              <p className="kb-empty kb-archive-nomatch">{t('archiveNoMatches')}</p>
             )}
             {result.items.length > 0 && (
               <ul className="kb-archive-list">
@@ -1249,15 +1298,12 @@ const Card = memo(function Card(props: {
   onTagClick: (tag: string) => void
   /** The tag currently filtered on, so its pill shows the active state. */
   activeTag?: string | undefined
-  /** Persist one card edit (owned by BoardPage: it captures the workspace). */
-  onSave: (id: string, update: CardEditUpdate) => Promise<CardSaveResult>
-  /** Tell the page whether a detail is editing, so the poll can pause. */
-  onEditingChange: (editing: boolean) => void
+  /** Open this card in the page-owned detail dialog. */
+  onOpenDetail: (card: BoardCardView) => void
 }) {
-  const { card, t, onMove, onRemove, onOpenSession, onTagClick, activeTag, onSave, onEditingChange } = props
+  const { card, t, onMove, onRemove, onOpenSession, onTagClick, activeTag, onOpenDetail } = props
   const [statusOpen, setStatusOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [detailOpen, setDetailOpen] = useState(false)
   // Menu renders its own check for selectedId — no per-item icon here, or the
   // selected row would show two checks.
   const statusItems = STATUSES.map(status => ({
@@ -1272,7 +1318,7 @@ const Card = memo(function Card(props: {
   // Card completeness: every card needs why; a done card needs all three
   // what/why/rejected fields (same rule as the host's missingCardFields).
   const missing = missingCardFields(card)
-  const openDetail = useCallback((): void => setDetailOpen(true), [])
+  const openDetail = useCallback((): void => { onOpenDetail(card) }, [onOpenDetail, card])
   return (
     <article className="kb-card" data-card-id={card.id}>
       <div
@@ -1398,15 +1444,6 @@ const Card = memo(function Card(props: {
             </Button>
           </>
         )}
-      />
-      <CardDetail
-        card={card}
-        t={t}
-        open={detailOpen}
-        onClose={() => setDetailOpen(false)}
-        onOpenSession={onOpenSession}
-        onSave={onSave}
-        onEditingChange={onEditingChange}
       />
     </article>
   )

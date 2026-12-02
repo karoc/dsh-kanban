@@ -158,6 +158,60 @@ const scenarios = [
     },
   },
   {
+    name: 'empty archive announces through two live regions again',
+    command: 'node --test scripts/archive-ui.spec.mjs',
+    expect: /the loaded archive must render exactly one live region/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/client/BoardPage.tsx')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace(
+        '<p className="kb-empty kb-archive-empty">',
+        '<p className="kb-empty kb-archive-empty" role="status" aria-live="polite">',
+      )
+      if (after === before) throw new Error('mutation did not apply — the non-live empty-archive hint is not in src/client/BoardPage.tsx')
+      writeFileSync(p, after)
+    },
+  },
+  {
+    name: 'live detail ownership reverted to the card',
+    command: 'node --test scripts/card-edit.spec.mjs',
+    expect: /the page must derive the open live detail from page state/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/client/BoardPage.tsx')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace(
+        'const liveDetailCard = detail === undefined\n    ? undefined\n    : cards.find(card => card.id === detail.id)',
+        'const liveDetailCard = undefined',
+      )
+      if (after === before) throw new Error('mutation did not apply — the page-owned live detail lookup is not in src/client/BoardPage.tsx')
+      writeFileSync(p, after)
+    },
+  },
+  {
+    name: 'silent poll keeps painting while an edit is open',
+    command: 'node --test scripts/card-edit.spec.mjs',
+    expect: /background polling is paused while a card edit is open/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/client/BoardPage.tsx')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace('if (silent && editingRef.current) return', 'if (silent && false) return')
+      if (after === before) throw new Error('mutation did not apply — the silent-poll edit guard is not in src/client/BoardPage.tsx')
+      writeFileSync(p, after)
+    },
+  },
+  {
+    name: 'edit verifier drops its fixture guard (would write the real workspace)',
+    command: 'node --test scripts/edit-fixture.spec.mjs',
+    expect: /lost its fixture isolation/,
+    mutate: (dir) => {
+      const p = join(dir, 'scripts/verify-edit-ui.mjs')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace('  assertFixtureBoard(boardFile, hostFixture)\n', '')
+      if (after === before) throw new Error('mutation did not apply — the fixture guard is not in scripts/verify-edit-ui.mjs')
+      writeFileSync(p, after)
+    },
+  },
+  {
     name: 'guarantee row loses its pinning assertion',
     command: 'node scripts/check-guarantees.mjs',
     expect: /no test title matches/,
