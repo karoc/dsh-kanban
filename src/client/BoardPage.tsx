@@ -46,10 +46,7 @@ import {
   isDraftDirty,
 } from './card-edit.ts'
 import type { ArchiveCardUpdate, CardEditDraft, CardEditUpdate, CardSaveResult } from './card-edit.ts'
-import {
-  ARCHIVE_PAGE_SIZE,
-  buildArchiveView,
-} from './archive-view.ts'
+import { buildArchiveView } from './archive-view.ts'
 import {
   DONE_PAGE_SIZE,
   EMPTY_FILTERS,

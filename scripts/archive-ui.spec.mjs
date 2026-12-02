@@ -296,8 +296,8 @@ test('the archive lists with loading/empty/page live regions and a 20-card pager
   assert.match(page, /className="kb-archive-status" role="status" aria-live="polite" aria-atomic="true"/)
   assert.ok(page.includes("t('archiveLoading')") && page.includes('role="status"'))
   assert.ok(page.includes("t('archiveEmpty')") && page.includes("t('archiveNoMatches')"))
-  assert.ok(page.includes('ARCHIVE_PAGE_SIZE'))
   assert.ok(page.includes('buildArchiveView(view.archived'))
+  assert.ok(page.includes('result.pageCount > 1'), 'the pager only renders when a second page exists')
   assert.ok(page.includes("t('archivePrevPage')") && page.includes("t('archiveNextPage')"))
 })
 
