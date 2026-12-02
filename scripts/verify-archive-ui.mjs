@@ -37,6 +37,12 @@
  *     browser; on the lab machine /usr/bin/google-chrome is used automatically
  *     (override with PLAYWRIGHT_CHROMIUM_EXECUTABLE).
  *
+ * PREFERRED ALTERNATIVE: for a self-contained run that needs no manually
+ * registered workspace, use scripts/verify-archive-ui-self-contained.mjs. It
+ * registers a fixture through DSH's public workspace/create Remote API and
+ * deletes it afterwards; this older script keeps the manual /tmp mode for
+ * cases where the workspace is already registered.
+ *
  * IMPORTANT: the installed 3080 bundle at the time of writing is 0.2.15, which
  * has NO /kanban/archive route. This script therefore FAILS LOUD at preflight
  * on that build (exit 2) instead of passing. Run it only after a dev/installed
