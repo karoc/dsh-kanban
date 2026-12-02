@@ -33,7 +33,10 @@ function blankDraft(overrides = {}) {
 }
 
 function boardPageSource() {
-  return readFileSync(new URL('../src/client/BoardPage.tsx', import.meta.url), 'utf8')
+  // Normalize line endings before any static assertion: CI checks out the repo
+  // with CRLF on Windows, and an assertion that embeds '\n' + indentation must
+  // not depend on the checkout's EOL style.
+  return readFileSync(new URL('../src/client/BoardPage.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 }
 
 test('draftFromCard maps missing optional fields to empty strings and joins tags', () => {
@@ -146,7 +149,9 @@ test('the editor form is labeled and save errors are announced politely', () => 
   }
   assert.ok(page.includes('data-modal-autofocus=""'))
   assert.ok(page.includes('aria-invalid={titleBlank || undefined}'))
-  assert.ok(page.includes('role="status"\n                  aria-live="polite"'))
+  // Newline/indent independent on purpose: the same pair may be formatted on
+  // one line in one region and across two lines in another.
+  assert.match(page, /role="status"\s+aria-live="polite"/)
   assert.ok(page.includes('aria-busy={saving || undefined}'))
 })
 
