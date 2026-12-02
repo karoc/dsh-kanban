@@ -30,6 +30,12 @@
  *     browse to the directory, or open a session there), then:
  *       DSH_WEB_TOKEN=… DSH_ARCHIVE_TEST_CWD=/tmp/kanban-archive-ui-fixture \
  *         node scripts/verify-archive-ui.mjs
+ *   - The read-only half expects the GUI's current workspace to hold MORE THAN
+ *     20 archived cards (the audited workspace has 131), so open the board on
+ *     that workspace and leave the temp workspace for the picker step below.
+ *   - Requires the playwright package resolvable from this checkout plus a
+ *     browser; on the lab machine /usr/bin/google-chrome is used automatically
+ *     (override with PLAYWRIGHT_CHROMIUM_EXECUTABLE).
  *
  * IMPORTANT: the installed 3080 bundle at the time of writing is 0.2.15, which
  * has NO /kanban/archive route. This script therefore FAILS LOUD at preflight
@@ -45,7 +51,6 @@ import { gotoApp } from './gui-auth.mjs'
 
 const BASE = process.env.DSH_GUI_URL ?? 'http://127.0.0.1:3080'
 const ORIGIN = new URL(BASE).origin
-const API = ORIGIN + '/kanban/api'
 const ARCHIVE_API = ORIGIN + '/kanban/archive'
 const TEST_CWD_RAW = process.env.DSH_ARCHIVE_TEST_CWD
 const MARKER = '.kanban-archive-ui-fixture'
@@ -294,10 +299,12 @@ try {
   const collapsedControls = await specToggle.getAttribute('aria-controls')
   record('the collapsed Agent Note disclosure has no dangling aria-controls', collapsedControls === null, String(collapsedControls))
   await specToggle.click()
+  await page.waitForTimeout(300)
   const openControls = await specToggle.getAttribute('aria-controls')
   const panelExists = await page.locator('#' + (openControls ?? 'none')).count()
   record('the expanded disclosure points at a mounted panel', openControls === 'kb-spec-panel' && panelExists === 1, String(openControls))
   await specToggle.click()
+  await page.waitForTimeout(200)
 
   // --- Edits: temp workspace only. ------------------------------------------
   if (TEST_CWD_RAW === undefined || TEST_CWD_RAW === '') {
@@ -351,10 +358,11 @@ try {
     const staticStatus = await form.locator('.kb-edit-static').innerText()
     const statusLocked = await form.locator('.kb-edit-hint').filter({ hasText: /Done|已完成/ }).last().innerText()
     record('the immutable status is shown with its reason', staticStatus.trim().length > 0 && /status|状态/i.test(statusLocked), staticStatus + ' | ' + statusLocked)
-    const archiveLabels = await form.locator('.kb-edit-label').evaluateAll(nodes => nodes.map(node => node.getAttribute('for') ?? node.id))
-    record('the archive form labels six editable fields', archiveLabels.length === 6, String(archiveLabels.length))
-    const archiveFieldLabels = await form.locator('.kb-edit-label').evaluateAll(nodes => nodes.map(node => node.htmlFor))
+    const archiveFieldLabels = await form.locator('label.kb-edit-label').evaluateAll(nodes => nodes.map(node => node.htmlFor))
+    record('the archive form labels six editable fields', archiveFieldLabels.length === 6, String(archiveFieldLabels.length))
     record('every archive label is bound to a control', archiveFieldLabels.every(id => id !== ''), JSON.stringify(archiveFieldLabels))
+    const archiveStatusLabels = await form.locator('span.kb-edit-label').count()
+    record('the immutable status is labeled without a form control', archiveStatusLabels === 1, 'status labels=' + archiveStatusLabels)
     const titleInput = form.locator('.kb-edit-title input')
     record('the archive editor opens on the archived card', (await titleInput.inputValue()) === 'Archive fixture 24', await titleInput.inputValue())
 
