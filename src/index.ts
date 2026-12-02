@@ -14,8 +14,12 @@
  *   board_remove — delete a card
  *
  * Web route:
- *   GET  /kanban/api?cwd=<abs path>   → { path, cards, counts }
- *   POST /kanban/api                  → body { cwd, op, ... } → the fresh view
+ *   GET  /kanban/api?cwd=<abs path>     → { path, cards, counts }
+ *   POST /kanban/api                    → body { cwd, op, ... } → the fresh view
+ *   GET  /kanban/archive?cwd=<abs path> → { path, archived, count }
+ *   POST /kanban/archive                → body { cwd, op: 'update', id, ... }
+ *                                        → the fresh archive view (archived
+ *                                          cards are editable prose/tags only)
  *
  * The Web page and the model tools share one domain (`./board-core.ts`), so
  * whatever the model writes the page sees, and vice versa.
@@ -43,14 +47,17 @@ import {
   addCard,
   archivePath,
   missingCardFields,
+  readArchive,
   readBoard,
   renderCardLine,
   readBoardSync,
   removeCard,
+  updateArchivedCard,
   updateCard,
   type BoardMutation,
   type BoardStatus,
   type BoardView,
+  type UpdateArchivedCardInput,
 } from './board-core.ts'
 // Fallback skill delivery (copy into ~/.agents/skills) + the parser/paths the
 // verification scripts pin against the shipped SKILL.md.
@@ -1172,6 +1179,18 @@ function registerWebApi(ctx: Context): void {
     },
   }), 'kanban: /kanban/counts')
 
+  // Archive read/edit: the Web page's repair surface for archived (done-history)
+  // cards. Same fence and body limits as /kanban/api; only prose and tags are
+  // editable, and nothing is ever re-archived or deleted.
+  ctx.effect(() => server.register({
+    kind: 'prefix',
+    path: '/kanban/archive',
+    handler: (req, res, peer) => {
+      if (rejectUntrusted(ctx, req, res, peer)) return
+      void handleArchive(req, res).catch(error => sendRouteError(res, error))
+    },
+  }), 'kanban: /kanban/archive')
+
   async function handleCounts(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if ((req.method ?? 'GET') !== 'GET') {
       sendJson(res, 405, { ok: false, error: `kanban: method ${req.method ?? ''} not allowed` })
@@ -1240,6 +1259,71 @@ function registerWebApi(ctx: Context): void {
         hasOverrides: spec.hasOverrides,
         overridesPath: noteOverridesPath(cwd),
       })
+      return
+    }
+    sendJson(res, 405, { ok: false, error: `kanban: method ${method} not allowed` })
+  }
+
+  async function handleArchive(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const method = req.method ?? 'GET'
+    if (method === 'GET') {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const cwd = routeWorkspace(url.searchParams.get('cwd'), res, 'GET /kanban/archive')
+      if (cwd === undefined || !await requireExistingWorkspace(cwd, res)) return
+      sendJson(res, 200, { ok: true, ...await readArchive(cwd) })
+      return
+    }
+    if (method === 'POST') {
+      if (requireJsonContentType(req, res)) return
+      const raw = await readBody(req)
+      let body: {
+        cwd?: string
+        op?: string
+        id?: string
+        title?: string
+        description?: string
+        summary?: string
+        rationale?: string
+        rejected?: string
+        tags?: string[]
+        status?: unknown
+        createdAt?: unknown
+        updatedAt?: unknown
+      }
+      try {
+        body = JSON.parse(raw) as typeof body
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: `kanban: invalid JSON body: ${(error as Error).message}` })
+        return
+      }
+      const cwd = routeWorkspace(body.cwd, res, 'POST /kanban/archive')
+      if (cwd === undefined || !await requireExistingWorkspace(cwd, res)) return
+      try {
+        if (body.op !== 'update') throw new TypeError(`kanban: unknown archive op ${JSON.stringify(body.op)}`)
+        if (body.id === undefined) throw new TypeError('kanban: archive update requires id')
+        if (typeof body.id !== 'string') throw new TypeError('kanban: archive update id must be a string')
+        // Archived history is immutable where the live board is mutable: these
+        // keys must be refused, not silently ignored.
+        for (const field of ['status', 'createdAt', 'updatedAt'] as const) {
+          if (body[field] !== undefined) throw new TypeError(`kanban: archived card update cannot change ${field}`)
+        }
+        const patch: UpdateArchivedCardInput = {}
+        if (body.title !== undefined) patch.title = body.title
+        if (body.description !== undefined) patch.description = body.description
+        if (body.summary !== undefined) patch.summary = body.summary
+        if (body.rationale !== undefined) patch.rationale = body.rationale
+        if (body.rejected !== undefined) patch.rejected = body.rejected
+        if (body.tags !== undefined) {
+          if (!Array.isArray(body.tags) || body.tags.some(tag => typeof tag !== 'string')) {
+            throw new TypeError('kanban: tags must be an array of strings')
+          }
+          patch.tags = body.tags
+        }
+        const mutation = await updateArchivedCard(cwd, body.id, patch)
+        sendJson(res, 200, { ok: true, ...mutation.view })
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      }
       return
     }
     sendJson(res, 405, { ok: false, error: `kanban: method ${method} not allowed` })

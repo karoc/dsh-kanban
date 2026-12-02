@@ -14,7 +14,7 @@ pnpm bundle       # emits lib/index.js (host half) + lib/client.js (browser half
 ```
 
 - `src/board-core.ts` — the `KANBAN.json` domain (shared by tools and route).
-- `src/index.ts` — host half: 4 model tools + `/kanban/api` webServer route.
+- `src/index.ts` — host half: 4 model tools + `/kanban/*` webServer routes (live board, archive, counts, spec).
 - `src/client/` — browser half: the global-panel entry (`sidebar.panellist` glyph + `main` occupant), the board page, styles, locales.
 - The client bundle keeps `@deepseek-ai/*` + `react` external (resolved from the
   loader module table at runtime); everything else is inlined.

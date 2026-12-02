@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { isAbsolute, join, sep } from 'node:path'
 import {
@@ -15,10 +15,12 @@ import {
   withBoardLock,
   isBoardCard,
   isBoardData,
+  readArchive,
   readBoard,
   removeCard,
   renameWithRetry,
   renderCardLine,
+  updateArchivedCard,
   updateCard,
 } from '../src/board-core.ts'
 
@@ -30,6 +32,36 @@ const remove = async (ws, id) => (await removeCard(ws, id)).view
 /** Create a fresh temp workspace per test. */
 async function freshWorkspace() {
   return await mkdtemp(join(tmpdir(), 'kanban-test-'))
+}
+
+/**
+ * One archived card fixture with every field set. Timestamps are explicit
+ * numbers so a test can assert that untouched cards stay field-for-field equal
+ * (there is no string-timestamp normalization in play).
+ */
+const archivedCard = (id, overrides = {}) => ({
+  id,
+  title: `归档卡 ${id}`,
+  description: `desc-${id}`,
+  summary: `summary-${id}`,
+  rationale: `why-${id}`,
+  rejected: `rejected-${id}`,
+  status: 'done',
+  tags: ['archived'],
+  createdAt: 1_700_000_000_000,
+  updatedAt: 1_700_000_000_500,
+  ...overrides,
+})
+
+/** Seed THIS TEMP workspace's archive file (never the real workspace archive). */
+async function seedArchive(ws, cards) {
+  await mkdir(join(ws, '.agents', 'notes'), { recursive: true })
+  await writeFile(archivePath(ws), JSON.stringify({ version: 1, archived: cards }, null, 2) + '\n', 'utf8')
+}
+
+/** Parse the archive document straight from disk. */
+async function readArchiveFile(ws) {
+  return JSON.parse(await readFile(archivePath(ws), 'utf8'))
 }
 
 test('boardPath requires an absolute workspace', () => {
@@ -394,3 +426,190 @@ test('an unrecognized archive document is never overwritten', async () => {
   assert.deepEqual(JSON.parse(await readFile(archivePath(ws), 'utf8')), precious)
   await rm(ws, { recursive: true, force: true })
 })
+
+// ── Archive (0.2.16): read + edit, never lose or move a card ─────────────────
+
+test('readArchive returns an empty archive view when the file is missing', async () => {
+  const ws = await freshWorkspace()
+  const view = await readArchive(ws)
+  assert.equal(view.path, archivePath(ws))
+  assert.deepEqual(view.archived, [])
+  assert.equal(view.count, 0)
+  // A read must not create .agents/notes: routes never create directories.
+  await assert.rejects(() => stat(join(ws, '.agents')), /ENOENT/)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('readArchive fails loud on invalid JSON and leaves the archive untouched', async () => {
+  const ws = await freshWorkspace()
+  await mkdir(join(ws, '.agents', 'notes'), { recursive: true })
+  const broken = '{ "version": 1, "archived": ['
+  await writeFile(archivePath(ws), broken, 'utf8')
+  await assert.rejects(() => readArchive(ws), /not valid JSON/)
+  assert.equal(await readFile(archivePath(ws), 'utf8'), broken)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('readArchive fails loud on an unrecognized archive shape and never repairs it', async () => {
+  const ws = await freshWorkspace()
+  await mkdir(join(ws, '.agents', 'notes'), { recursive: true })
+  const wrongShapes = [
+    JSON.stringify({ version: 1, cards: [] }),
+    JSON.stringify({ version: 2, archived: [] }),
+    JSON.stringify({ version: 1, archived: [{ id: 'card-x' }] }),
+  ]
+  for (const raw of wrongShapes) {
+    await writeFile(archivePath(ws), raw, 'utf8')
+    await assert.rejects(() => readArchive(ws), /not a recognized/)
+    assert.equal(await readFile(archivePath(ws), 'utf8'), raw)
+  }
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard changes only the target card and preserves every other card', async () => {
+  const ws = await freshWorkspace()
+  const cards = [
+    archivedCard('card-a'),
+    archivedCard('card-b', { title: '原卡 B', summary: '旧 summary', rationale: '旧 why' }),
+    archivedCard('card-c', { createdAt: 42, updatedAt: 43, tags: ['one', 'two'] }),
+  ]
+  await seedArchive(ws, cards)
+  const before = JSON.parse(JSON.stringify(cards))
+  const mutation = await updateArchivedCard(ws, 'card-b', {
+    title: '新卡 B',
+    summary: '新 summary',
+    tags: [' edited ', 'edited', ''],
+  })
+  assert.equal(mutation.card.id, 'card-b')
+  assert.equal(mutation.card.status, 'done')
+  assert.equal(mutation.card.createdAt, before[1].createdAt)
+  assert.equal(mutation.card.title, '新卡 B')
+  assert.equal(mutation.card.description, before[1].description)
+  assert.equal(mutation.card.rationale, before[1].rationale)
+  assert.equal(mutation.card.rejected, before[1].rejected)
+  assert.deepEqual(mutation.card.tags, ['edited'])
+  assert.ok(mutation.card.updatedAt >= before[1].updatedAt)
+  assert.equal(mutation.view.count, 3)
+
+  const raw = await readArchiveFile(ws)
+  assert.equal(raw.version, 1)
+  assert.equal(raw.archived.length, 3)
+  // Every non-target card is field-for-field identical.
+  assert.deepEqual(raw.archived[0], before[0])
+  assert.deepEqual(raw.archived[2], before[2])
+  // The target keeps its identity and untouched fields.
+  assert.equal(raw.archived[1].id, before[1].id)
+  assert.equal(raw.archived[1].status, before[1].status)
+  assert.equal(raw.archived[1].createdAt, before[1].createdAt)
+  assert.equal(raw.archived[1].description, before[1].description)
+  assert.equal(raw.archived[1].rejected, before[1].rejected)
+  assert.equal(raw.archived[1].title, '新卡 B')
+  assert.equal(raw.archived[1].summary, '新 summary')
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard clears optional text fields with an empty string', async () => {
+  const ws = await freshWorkspace()
+  await seedArchive(ws, [archivedCard('card-a')])
+  const mutation = await updateArchivedCard(ws, 'card-a', { summary: '', rejected: '  ' })
+  assert.equal(mutation.card.summary, undefined)
+  assert.equal(mutation.card.rejected, undefined)
+  assert.equal(mutation.card.rationale, 'why-card-a')
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard waits for the live board lock before writing', async () => {
+  const ws = await freshWorkspace()
+  await seedArchive(ws, [archivedCard('card-locked')])
+  let finished = false
+  let pending
+  await withBoardLock(ws, async () => {
+    pending = updateArchivedCard(ws, 'card-locked', { title: '锁后标题' }).then(result => {
+      finished = true
+      return result
+    })
+    // Give the competing writer every chance to (wrongly) write side-by-side.
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(finished, false, 'archive edits must wait on KANBAN.json.lock')
+  })
+  const mutation = await pending
+  assert.equal(finished, true)
+  assert.equal(mutation.card.title, '锁后标题')
+  await assert.rejects(() => stat(join(ws, 'KANBAN.json.lock')), /ENOENT/)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('concurrent archived-card edits keep every change (same board lock, no lost updates)', async () => {
+  const ws = await freshWorkspace()
+  const cards = Array.from({ length: 6 }, (_, index) => archivedCard('card-' + index))
+  await seedArchive(ws, cards)
+  await Promise.all(cards.map((card, index) => updateArchivedCard(ws, card.id, { summary: '并发-' + index })))
+  const raw = await readArchiveFile(ws)
+  assert.equal(raw.archived.length, cards.length)
+  for (let index = 0; index < cards.length; index++) {
+    assert.equal(raw.archived.find(card => card.id === 'card-' + index).summary, '并发-' + index)
+  }
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard rejects an empty title and leaves the archive untouched', async () => {
+  const ws = await freshWorkspace()
+  await seedArchive(ws, [archivedCard('card-a')])
+  const before = await readFile(archivePath(ws), 'utf8')
+  await assert.rejects(() => updateArchivedCard(ws, 'card-a', { title: '   ' }), /non-empty/)
+  assert.equal(await readFile(archivePath(ws), 'utf8'), before)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard rejects status, id and createdAt changes', async () => {
+  const ws = await freshWorkspace()
+  await seedArchive(ws, [archivedCard('card-a')])
+  const before = await readFile(archivePath(ws), 'utf8')
+  const forbidden = [['status', 'todo'], ['id', 'card-other'], ['createdAt', 1], ['updatedAt', 1]]
+  for (const [field, value] of forbidden) {
+    await assert.rejects(
+      () => updateArchivedCard(ws, 'card-a', { [field]: value }),
+      new RegExp('cannot change ' + field),
+      field + ' must be refused',
+    )
+  }
+  assert.equal(await readFile(archivePath(ws), 'utf8'), before)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard rejects unknown ids, empty patches and unknown fields', async () => {
+  const ws = await freshWorkspace()
+  await seedArchive(ws, [archivedCard('card-a')])
+  await assert.rejects(() => updateArchivedCard(ws, 'card-missing', { title: 'x' }), /no archived card/)
+  // A rejected edit must release the lock for the next writer.
+  await assert.rejects(() => stat(join(ws, 'KANBAN.json.lock')), /ENOENT/)
+  await assert.rejects(() => updateArchivedCard(ws, 'card-a', {}), /at least one field/)
+  await assert.rejects(() => updateArchivedCard(ws, 'card-a', { sourceSessionId: 's' }), /does not accept field/)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard refuses a broken archive instead of overwriting it', async () => {
+  const ws = await freshWorkspace()
+  await mkdir(join(ws, '.agents', 'notes'), { recursive: true })
+  const broken = JSON.stringify({ version: 1, archived: 'nope' })
+  await writeFile(archivePath(ws), broken, 'utf8')
+  await assert.rejects(() => updateArchivedCard(ws, 'card-a', { title: 'x' }), /not a recognized/)
+  assert.equal(await readFile(archivePath(ws), 'utf8'), broken)
+  await rm(ws, { recursive: true, force: true })
+})
+
+test('updateArchivedCard never deletes cards, never re-archives and never writes KANBAN.json', async () => {
+  const ws = await freshWorkspace()
+  await seedArchive(ws, [archivedCard('card-a'), archivedCard('card-b'), archivedCard('card-c')])
+  const mutation = await updateArchivedCard(ws, 'card-a', { description: 'edited' })
+  assert.equal(mutation.view.count, 3)
+  const raw = await readArchiveFile(ws)
+  assert.deepEqual(raw.archived.map(card => card.id), ['card-a', 'card-b', 'card-c'])
+  // Editing the archive must not create or touch the live board.
+  await assert.rejects(() => stat(boardPath(ws)), /ENOENT/)
+  // No temp file was left behind next to the archive.
+  const names = await readdir(join(ws, '.agents', 'notes'))
+  assert.deepEqual(names.filter(name => name.endsWith('.tmp')), [])
+  await rm(ws, { recursive: true, force: true })
+})
+

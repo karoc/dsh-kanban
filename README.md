@@ -212,7 +212,14 @@ shipped, not part of the user-facing `test` chain).
 - The page reads/writes the same `KANBAN.json` through the host-registered
   `/kanban/api` and `/kanban/counts` webServer routes (GET read, POST
   add/update/remove) — independent of built-in dsh RPC, so official upgrades
-  don't touch it.
+  don't touch it;
+- The host also exposes the **archive** (done cards moved to
+  `.agents/notes/archive.json`): `GET /kanban/archive?cwd=` returns
+  `{ path, archived, count }`, and `POST /kanban/archive` updates one archived
+  card's title/description/what/why/rejected/tags. `status`, `id` and
+  `createdAt` are immutable; the write uses the same `KANBAN.json.lock` and
+  atomic rename as the live board, and a broken archive fails loud instead of
+  being overwritten. Cards are never deleted or moved by an archive edit.
 
 ### Data file
 
@@ -298,7 +305,7 @@ package.json            # dsh.bundle (patch) + dsh.client (web) + exports["./cli
 tsdown.config.ts        # self-contained build: node half + module-table client bundle
 src/board-core.ts       # KANBAN.json domain: read/write, validation, card CRUD,
                         #   missingCardFields completeness rule (shared)
-src/index.ts            # host half: 4 model tools + /kanban/api webServer route
+src/index.ts            # host half: 4 model tools + /kanban/* webServer routes
 src/client/index.ts     # client apply: global panel (sidebar glyph + 'main' occupant)
 src/client/BoardPage.tsx       # three-column board component (+ missing-field hints)
 src/client/board-view.ts       # pure ordering / search / filter / done-window rules (unit-tested)
