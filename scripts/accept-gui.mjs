@@ -113,13 +113,15 @@ try {
     } catch { /* fall through */ }
     record('move card to done via menu', moved)
 
-    // 6) Delete the card: ghost icon button (aria-label) opens the confirm
+    // 6) Delete the card: the ghost trash button opens the confirm
     // modal; the primary "Delete/删除" button in the portaled dialog completes
     // the removal.
     const doneCard = page.locator('.kb-column[data-status="done"] .kb-card', { hasText: 'GUI 验收新增' }).first()
     let deleted = false
     try {
-      await doneCard.locator('button[aria-label="Remove"], button[aria-label="删除"]').click()
+      // The accessible name now carries the card title (a11y), so select by
+      // class instead of an exact label.
+      await doneCard.locator('.kb-trash-btn').click()
       await page.locator('.kb-panel [role="dialog"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
       await page.waitForTimeout(500)
       const confirm = page.locator('button', { hasText: /^Delete$|^删除$/ }).last()
