@@ -48,6 +48,12 @@ function fail(message) {
 
 console.log(`publish:release: ${name}@${version}${dryRun ? ' (dry run)' : ''}`)
 
+// 0. Fail-fast checkout invariant: HEAD must be the release tag. The 0.2.17
+//    attempt on a feature branch wasted the full test suite before
+//    release-check caught it; this states HEAD/tag/branch before any work.
+console.log('publish:release: preflight — HEAD/tag')
+run('node', ['scripts/release-preflight.mjs'])
+
 // 1. Gate. The release gate (tag/version/tree/CHANGELOG) plus the full suite.
 if (!skipTests) {
   console.log('publish:release: gate — npm test')

@@ -60,7 +60,8 @@
     "verify:fresh": "node scripts/verify-all.mjs --check-fresh",
     "verify:publish": "node scripts/post-publish-check.mjs --strict",
     "publish:release": "node scripts/publish.mjs",
-    "verify:archive-ui:manual": "node scripts/verify-archive-ui.mjs"
+    "verify:archive-ui:manual": "node scripts/verify-archive-ui.mjs",
+    "release:preflight": "node scripts/release-preflight.mjs"
   },
   "engines": {
     "node": ">=18"
