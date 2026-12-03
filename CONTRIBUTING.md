@@ -87,11 +87,19 @@ can. The workflow:
    `package.json` version, update `CHANGELOG.md` + bilingual README, run
    `pnpm bundle`, and run `pnpm release:check` until it passes.
 2. **Tag**: `git tag v<version>` and push both `main` and the tag to GitHub.
-3. **Publish (human)**:
+3. **Publish from a clean worktree at that tag**, never from a feature branch:
+   ```sh
+   git worktree add /tmp/dsh-kanban-<version> v<version>
+   cd /tmp/dsh-kanban-<version>
+   npm ci
+   npm run release:preflight   # HEAD must equal v<version>; tracked tree must be clean
+   npm run bundle
+   npm run release:check
+   ```
+4. **Publish (human)**:
    ```sh
    npm login     # interactive, 2FA
-   npm test      # full gate suite (typecheck, specs, verify-*, guarantees, negative controls)
-   npm publish   # runs prepublishOnly (npm test + release gate + build), then postpublish
+   npm run publish:release   # preflight -> full gate -> build -> pack -> publish tarball
    ```
 
 The gate is **automated and blocking**:
@@ -128,7 +136,7 @@ The gate is **automated and blocking**:
   the verdict (`CONFIRMED` / `PENDING_PROPAGATION` / `UNVERIFIED` /
   `CONTENT_MISMATCH` / `NOT_PUBLISHED`) but always exits 0.
 - `npm run verify:publish` is the strict gate (`--strict`; PENDING exits 3).
-- Preferred release path: `npm run publish:release` — gates, builds once, packs,
+- Preferred release path: `npm run publish:release` — starts with `scripts/release-preflight.mjs` (HEAD == tag, clean tracked tree), then gates, builds once, packs,
   verifies the packed bytes (sha512 + `files` whitelist → `.verify/pack.json`),
   publishes the tarball (npm runs no lifecycle scripts for a tarball argument),
   then verifies advisory.
