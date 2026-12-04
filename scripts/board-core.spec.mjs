@@ -423,7 +423,9 @@ test('release never deletes a lock it does not own', async () => {
  * moves).
  */
 async function pausedBoardCoreOnHostA(dir) {
-  const source = await readFile(join(import.meta.dirname, '..', 'src', 'board-core.ts'), 'utf8')
+  // Normalize CRLF: Windows checkouts of the source use `\r\n` and the
+  // markers below are LF literals.
+  const source = (await readFile(join(import.meta.dirname, '..', 'src', 'board-core.ts'), 'utf8')).replace(/\r\n/g, '\n')
   let copy = source.replace(
     '    const board = await readBoard(cwd)\n    const card = board.cards.find(candidate => candidate.id === id)',
     '    const board = await readBoard(cwd)\n    await globalThis.__kanbanFencePause?.()\n    const card = board.cards.find(candidate => candidate.id === id)',
