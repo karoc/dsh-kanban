@@ -224,6 +224,30 @@ const scenarios = [
       writeFileSync(p, after)
     },
   },
+  {
+    name: 'cross-host stale writer no longer fences its commit on the lock',
+    command: 'node --test scripts/board-core.spec.mjs',
+    expect: /a newer commit must survive: the stale writer must abort/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/board-core.ts')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace('    fence?.()\n', '    // fence?.() — negative control: the commit is no longer fenced\n')
+      if (after === before) throw new Error('mutation did not apply — the commit fence call is not in src/board-core.ts')
+      writeFileSync(p, after)
+    },
+  },
+  {
+    name: 'empty live regions hidden with display:none again',
+    command: 'node scripts/check-a11y.mjs',
+    expect: /empty live region must not use display: none/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/client/styles.ts')
+      const before = readFileSync(p, 'utf8')
+      const after = before.replace('  clip-path: inset(50%);\n', '  display: none;\n')
+      if (after === before) throw new Error('mutation did not apply — the live-region clip rule is not in src/client/styles.ts')
+      writeFileSync(p, after)
+    },
+  },
 ]
 
 let failed = 0

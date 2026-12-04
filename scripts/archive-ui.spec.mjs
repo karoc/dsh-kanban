@@ -374,6 +374,19 @@ test('the auto-archive notice is a permanently mounted polite live region', () =
   assert.ok(stylesSource().includes('.kb-archived:empty'))
 })
 
+test('mounted polite live regions stay in the accessibility tree while empty', () => {
+  const styles = stylesSource()
+  const rule = /\.kb-archived:empty,[\s\S]*?\.kb-edit-error:empty\s*\{([^}]*)\}/.exec(styles)
+  assert.ok(rule, 'all four mounted polite live regions must share one :empty rule')
+  assert.ok(!/display:\s*none/.test(rule[1]), 'an empty live region must stay in the AX tree (display:none removes it)')
+  assert.ok(!/visibility:\s*hidden/.test(rule[1]), 'visibility:hidden can also remove it from the AX tree')
+  assert.ok(rule[1].includes('position: absolute'), 'the empty region must be taken out of flow')
+  assert.ok(rule[1].includes('width: 1px') && rule[1].includes('height: 1px'), 'the empty region must be clipped to 1px')
+  assert.ok(rule[1].includes('overflow: hidden'), 'the empty region must clip its content')
+  assert.ok(rule[1].includes('clip-path: inset(50%)'), 'the empty region must be visually hidden')
+  assert.ok(rule[1].includes('white-space: nowrap'), 'the 1px placeholder must not wrap')
+})
+
 test('the collapsed Agent Note disclosure does not reference a missing panel', () => {
   const page = boardPageSource()
   assert.ok(page.includes("aria-controls={open ? 'kb-spec-panel' : undefined}"))
