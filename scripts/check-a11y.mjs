@@ -50,8 +50,27 @@ if (!/className="kb-archived" role="status" aria-live="polite" aria-atomic="true
 if (!page.includes('archivedNotice === undefined')) {
   fail('the auto-archive notice must be mounted unconditionally, with its text cleared when there is no notice')
 }
-if (!styles.includes('.kb-archived:empty')) {
-  fail('the archive notice placeholder must be hidden while empty (.kb-archived:empty)')
+// 1b) Mounted-but-empty polite live regions must stay in the accessibility
+// tree: visually hidden (clipped), never display:none / visibility:hidden.
+const emptyLiveRule = /\.kb-archived:empty,[\s\S]*?\.kb-edit-error:empty\s*\{([^}]*)\}/.exec(styles)
+if (emptyLiveRule === null) {
+  fail('the mounted-but-empty polite live regions must share one visually-hidden rule (.kb-archived:empty, .kb-notice:empty, .kb-edit-saved:empty, .kb-edit-error:empty)')
+} else {
+  const declarations = emptyLiveRule[1]
+  if (/display:\s*none/.test(declarations)) {
+    fail('an empty live region must not use display: none — it removes the node from the accessibility tree (clip it instead)')
+  }
+  if (/visibility:\s*hidden/.test(declarations)) {
+    fail('an empty live region must not use visibility: hidden — it can drop out of the accessibility tree (clip it instead)')
+  }
+  for (const declaration of ['position: absolute', 'width: 1px', 'height: 1px', 'overflow: hidden', 'clip-path: inset(50%)']) {
+    if (!declarations.includes(declaration)) {
+      fail('the empty live-region rule must visually hide with ' + declaration)
+    }
+  }
+}
+if (/\.kb-(?:archived|notice|edit-saved|edit-error):empty[^{]*\{[^}]*display:\s*none/.test(styles)) {
+  fail('an empty live region must not use display: none — it removes the node from the accessibility tree (clip it instead)')
 }
 
 // 2) Archive entry: visible, keyboard reachable, clearly named.

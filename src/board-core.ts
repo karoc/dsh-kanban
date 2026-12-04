@@ -251,16 +251,29 @@ export function readBoardSync(cwd: string): BoardData {
  * board and the archive: both are read-modify-write files under the workspace,
  * and a torn write would lose the other writer's change.
  */
-async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
+async function writeJsonAtomic(path: string, value: unknown, fence?: () => void): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
   await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8')
-  await renameWithRetry(tmp, path)
+  try {
+    // The caller fences the commit here — after the temp file is complete and
+    // immediately before the rename — so a writer that lost its lease during
+    // the read-modify-write writes nothing instead of overwriting a newer board.
+    fence?.()
+    await renameWithRetry(tmp, path)
+  } catch (error) {
+    try {
+      await unlink(tmp)
+    } catch {
+      // The rename may already have consumed the temp file.
+    }
+    throw error
+  }
 }
 
 /** Atomically write the board document (tmp + rename). */
 async function writeBoard(cwd: string, board: BoardData): Promise<void> {
-  await writeJsonAtomic(boardPath(cwd), board)
+  await writeJsonAtomic(boardPath(cwd), board, () => fenceBoardLock(cwd))
 }
 
 /**
@@ -311,7 +324,7 @@ export async function archiveExcessDone(cwd: string, board: BoardData): Promise<
   const known = new Set(existing.map(card => card.id))
   const appended = toArchive.filter(card => !known.has(card.id))
   existing.push(...appended)
-  await writeJsonAtomic(path, { version: 1, archived: existing })
+  await writeJsonAtomic(path, { version: 1, archived: existing }, () => fenceBoardLock(cwd))
   return { count: appended.length, path }
 }
 
@@ -488,7 +501,7 @@ export async function updateArchivedCard(cwd: string, id: string, input: UpdateA
     }
     if (input.tags !== undefined) card.tags = normalizeTags(input.tags)
     card.updatedAt = Date.now()
-    await writeJsonAtomic(archivePath(cwd), archive)
+    await writeJsonAtomic(archivePath(cwd), archive, () => fenceBoardLock(cwd))
     return { view: archiveViewOf(cwd, archive), card }
   })
 }
@@ -714,6 +727,42 @@ function releaseBoardLock(lock: string, token: string): void {
   } catch {
     // Already gone or unlinkable; never throw from a release path.
   }
+}
+
+/**
+ * Raised when this writer's lock was taken over before its commit.
+ *
+ * Cross-host takeover can only judge staleness by mtime, so a writer suspended
+ * longer than {@link BOARD_LOCK_REMOTE_STALE_MS} (VM pause, SIGSTOP, event-loop
+ * stall, forward clock jump) can wake up after another writer legitimately
+ * acquired the lock. Without a fence its stale snapshot would be renamed over
+ * the newer commit (lost update). Callers see this error instead; nothing was
+ * written and the operation can be retried.
+ */
+export class BoardLockStolenError extends Error {
+  constructor(cwd: string) {
+    super(`kanban: the board lock for ${boardPath(cwd)} was taken over before this write committed; refusing to overwrite a newer board — retry the operation`)
+    this.name = 'BoardLockStolenError'
+  }
+}
+
+/**
+ * Fence one commit on the lock this process acquired: re-read the lock file
+ * immediately before the rename and throw {@link BoardLockStolenError} when it
+ * no longer carries this writer's token. A write made without a lock held
+ * (direct {@link archiveExcessDone} use) is not fenced.
+ *
+ * This cannot make an advisory file lock atomic — a takeover that lands
+ * between the read below and the rename still wins — but it closes the missed
+ * wake-up window that would otherwise let a suspended writer overwrite a newer
+ * commit. The lock token doubles as the fencing token; no new file format is
+ * needed.
+ */
+function fenceBoardLock(cwd: string): void {
+  const lock = boardLockPath(cwd)
+  const token = heldBoardLocks.get(lock)
+  if (token === undefined) return
+  if (readBoardLockInfo(lock)?.token !== token) throw new BoardLockStolenError(cwd)
 }
 
 /**

@@ -632,13 +632,16 @@ export function BoardPage({ api, workspace, workspaces, onClose, t, openSession 
         {/* Permanently mounted: an auto-archive mutates the text of an existing
             polite live region, which is what screen readers announce. Mounting
             the region only when the notice exists made that announcement
-            unreliable (some readers skip a freshly inserted role=status). */}
+            unreliable (some readers skip a freshly inserted role=status). While
+            empty it is clipped to 1px, never display:none, so it stays in the
+            accessibility tree before the first announcement. */}
         <p className="kb-archived" role="status" aria-live="polite" aria-atomic="true">
           {archivedNotice === undefined
             ? ''
             : t('archivedNotice', { count: String(archivedNotice.count), path: archivedNotice.path })}
         </p>
-        {/* Mounted permanently so a text update announces; :empty hides it. */}
+        {/* Mounted permanently so a text update announces; :empty clips it to
+            1px (not display:none) so the region exists before its first text. */}
         <p className="kb-archived kb-notice" role="status" aria-live="polite" aria-atomic="true">
           {notice ?? ''}
         </p>
@@ -2003,7 +2006,8 @@ function CardDetail(props: BoardCardDetailProps | ArchiveCardDetailProps) {
             )}
           {/* Mounted in both modes so a successful save updates an existing
               live region instead of inserting a new one (some screen readers
-              skip the initial content of a freshly mounted role=status). */}
+              skip the initial content of a freshly mounted role=status); while
+              empty it is clipped to 1px, never display:none. */}
           <p className="kb-edit-saved" role="status" aria-live="polite" aria-atomic="true">
             {savedNotice ? t('editSaved') : ''}
           </p>
