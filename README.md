@@ -372,6 +372,9 @@ pnpm accept     # GUI acceptance against a running dsh web (http://127.0.0.1:308
                 #   (opaque, row marked selected) → add / move / delete
 pnpm verify:edit-ui  # detail/editor acceptance against a running dsh web, in a
                 #   throwaway fixture workspace (never the real KANBAN.json)
+pnpm verify:c1-ax    # C1 live-region AX acceptance in the real WebView2 dev
+                #   shell (connectOverCDP, dev build with webview-debug); needs
+                #   --dsh-home/--fixture-root host paths; exit 2 = coverage gap
 node scripts/capture-board-page.mjs  # refresh the README figure from the live GUI
                 #   (captures the board panel only — never the session sidebar)
 ```
