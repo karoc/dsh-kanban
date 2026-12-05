@@ -9,18 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A writer that lost a cross-host lock no longer overwrites a newer commit.**
+- **A writer that lost a cross-host lock aborts instead of overwriting a newer
+  commit — a best-effort fence, not an atomic CAS.**
   Cross-host takeover can only judge staleness by mtime (120 s without a
   heartbeat), so a writer suspended during its read-modify-write (VM pause,
   `SIGSTOP`, event-loop stall, forward clock jump) could wake up after a
   second writer legitimately took the lock and rename its stale snapshot over
-  the newer board — a lost update. Every commit now re-reads the lock token
-  immediately before its rename (after the temp file is complete) and the
-  stale writer aborts with a retryable `BoardLockStolenError`, leaving no temp
-  file behind. Same-host pid liveness and the 10 s bounded wait are unchanged.
-  `board-core.spec` proves the two-writer race deterministically with a
-  test-only paused copy (M13), and `scripts/test-negative-controls.mjs`
-  removes the fence to prove that assertion turns red.
+  the newer document — a lost update. Every board and archive commit now
+  re-reads the lock token immediately before its rename (after the temp file
+  is complete) and the stale writer aborts with a retryable
+  `BoardLockStolenError`, leaving no temp file behind. The re-read→rename gap
+  is **not** closed: `KANBAN.json.lock` is an advisory file lock, so a takeover
+  that lands between the recheck and the rename still wins. The documented
+  guarantee is therefore “no known lost-update window after the recheck”, not
+  “never overwritten”. Same-host pid liveness and the 10 s bounded wait are
+  unchanged. `board-core.spec` proves both two-writer races deterministically
+  with a test-only paused copy (M13: board commit and archive edit), and
+  `scripts/test-negative-controls.mjs` removes the shared fence and the
+  archive-edit fence separately to prove those assertions turn red.
+  `docs/guarantees.md` records G39 and G41.
 - **Mounted polite live regions stay in the accessibility tree while empty.**
   The auto-archive notice, removal notice, save notice and inline edit-error
   region used `:empty { display: none }`, which removes the node from the
@@ -29,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1px visually-hidden placeholder instead (never `display:none`), so the first
   announcement lands in an existing region. `check-a11y` and `archive-ui.spec`
   pin the CSS contract; the negative-control harness restores `display:none`
-  to prove the gate turns red. `docs/guarantees.md` records G39–G40.
+  to prove the gate turns red. `docs/guarantees.md` records G40.
 ## [0.2.17] - 2026-12-03
 
 ### Fixed

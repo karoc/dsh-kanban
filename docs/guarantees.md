@@ -46,5 +46,6 @@ when a title disappears, so a guarantee cannot be quietly dropped.
 | G36 | 归档为空 / 筛选无结果时，同一时刻**只有一个** polite live region 播报（不会双重播报） | `the empty archive announces through exactly one live region` |
 | G37 | 修改状态导致卡片换列时，打开的详情弹窗**不关闭**（编辑状态保持，焦点回到 Edit） | `the live detail is owned by the page so a status change keeps it mounted` |
 | G38 | GUI 编辑验收只在**自己创建的 fixture workspace** 写入，绝不写真实 `KANBAN.json` | `the edit verifier runs in a workspace it created, not the real one` |
-| G39 | 跨宿主租约被接管后，失去锁的写者**在提交（rename）前复核锁令牌并中止**：绝不覆盖更新的提交，也不留临时文件；错误可读可重试 | `a cross-host lock takeover makes the stale writer abort without a lost update` |
+| G39 | 跨宿主租约被接管后，失去锁的写者**在提交（rename）前复核锁令牌并中止**：关闭已知的丢失窗口，可重试且不留临时文件。这是 **advisory 文件锁而非原子 CAS**——复核读与 rename 之间若恰好发生接管，旧快照仍会覆盖新提交（极小窗口，已知残余，不是“绝不覆盖”） | `a cross-host lock takeover makes the stale writer abort without a lost update` |
 | G40 | 常驻 polite live region 为空时**仍留在无障碍树**（视觉裁到 1px，绝不用 `display:none`），首次文案插入可被播报 | `mounted polite live regions stay in the accessibility tree while empty` |
+| G41 | **归档写入与实时看板共用同一把锁与同一 fence**：跨宿主租约被接管后，失去锁的归档写者在提交前中止，不覆盖更新的归档编辑（与 G39 同受“复核→rename 极小窗口”限制） | `a cross-host lock takeover makes the stale archive writer abort without a lost archive update` |

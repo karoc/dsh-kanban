@@ -258,7 +258,9 @@ async function writeJsonAtomic(path: string, value: unknown, fence?: () => void)
   try {
     // The caller fences the commit here — after the temp file is complete and
     // immediately before the rename — so a writer that lost its lease during
-    // the read-modify-write writes nothing instead of overwriting a newer board.
+    // the read-modify-write writes nothing instead of overwriting a newer
+    // document. This is best-effort: a takeover between the fence and the
+    // rename still wins (see fenceBoardLock for the residual window).
     fence?.()
     await renameWithRetry(tmp, path)
   } catch (error) {
