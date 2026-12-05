@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tests
+
+- **C1 live-region acceptance in the real WebView2 shell.**
+  `scripts/verify-c1-ax.mjs` (pinned `playwright-core` devDependency) connects
+  over CDP to a dev shell built with `webview-debug`, asserts the endpoint is
+  the shell (Edg/ + the shell markers, never an external Chrome), and maps the
+  four mounted-but-empty polite live regions to their AX nodes by
+  `backendDOMNodeId`: `ignored=false`, `role=status`, `aria-live=polite`,
+  `aria-atomic=true`, no StaticText while empty. It then triggers every
+  announcement through the real UI (auto-archive past 100 done cards, card
+  removal, save, forced read-only save failure) and requires the SAME
+  `backendDOMNodeId` to gain a descendant StaticText. A `display:none` negative
+  control must stay out of the non-ignored AX set. The fixture workspace is
+  created through the public `workspace/create` API on a host-visible temp
+  path, and the real `KANBAN.json`/archive plus the DSH workspace registry are
+  hashed before/after; cleanup failure, a missing CDP endpoint or a missing
+  shell marker exits non-zero (2 = explicit coverage gap, never a pass).
+
 ## [0.2.18] - 2026-12-05
 
 ### Fixed
