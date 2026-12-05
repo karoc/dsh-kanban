@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-05
+
 ### Fixed
 
 - **A writer that lost a cross-host lock aborts instead of overwriting a newer
