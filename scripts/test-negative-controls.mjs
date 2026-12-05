@@ -237,6 +237,23 @@ const scenarios = [
     },
   },
   {
+    name: 'stale archive edit no longer fences its commit on the lock',
+    command: 'node --test scripts/board-core.spec.mjs',
+    expect: /a newer archive edit must survive: the stale archive writer must abort/,
+    mutate: (dir) => {
+      const p = join(dir, 'src/board-core.ts')
+      const before = readFileSync(p, 'utf8')
+      // Only the archive-edit call site: the shared `fence?.()` and the board
+      // path stay intact, so this control proves the archive fence itself.
+      const after = before.replace(
+        'await writeJsonAtomic(archivePath(cwd), archive, () => fenceBoardLock(cwd))',
+        'await writeJsonAtomic(archivePath(cwd), archive)',
+      )
+      if (after === before) throw new Error('mutation did not apply — the archive-edit fence call is not in src/board-core.ts')
+      writeFileSync(p, after)
+    },
+  },
+  {
     name: 'empty live regions hidden with display:none again',
     command: 'node scripts/check-a11y.mjs',
     expect: /empty live region must not use display: none/,

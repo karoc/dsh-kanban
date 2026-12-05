@@ -415,12 +415,12 @@ test('release never deletes a lock it does not own', async () => {
 })
 
 /**
- * M13 seam: a test-only copy of board-core.ts that (a) pauses updateCard
- * after its read and before its commit, (b) claims a foreign host for its lock,
- * and (c) never refreshes that lock's mtime. The pause makes the two-writer
- * race deterministic; the copy is generated from the shipping source, so the
- * fence it exercises is the real one (generation fails loudly if a marker
- * moves).
+ * M13 seam: a test-only copy of board-core.ts that (a) pauses updateCard and
+ * updateArchivedCard after their read and before their commit, (b) claims a
+ * foreign host for its lock, and (c) never refreshes that lock's mtime. The
+ * pauses make the two-writer races deterministic; the copy is generated from
+ * the shipping source, so the fence it exercises is the real one (generation
+ * fails loudly if a marker moves).
  */
 async function pausedBoardCoreOnHostA(dir) {
   // Normalize CRLF: Windows checkouts of the source use `\r\n` and the
@@ -431,8 +431,13 @@ async function pausedBoardCoreOnHostA(dir) {
     '    const board = await readBoard(cwd)\n    await globalThis.__kanbanFencePause?.()\n    const card = board.cards.find(candidate => candidate.id === id)',
   )
   if (copy === source) throw new Error('M13 seam: updateCard read→commit marker not found in src/board-core.ts')
-  const withHost = copy.replace('host: hostname(), acquiredAt: Date.now()', "host: 'test-host-a', acquiredAt: Date.now()")
-  if (withHost === copy) throw new Error('M13 seam: lock identity marker not found in src/board-core.ts')
+  const withArchiveSeam = copy.replace(
+    '    const archive = await readArchiveDocument(cwd)\n    const card = archive.archived.find(candidate => candidate.id === id)',
+    '    const archive = await readArchiveDocument(cwd)\n    await globalThis.__kanbanArchiveFencePause?.()\n    const card = archive.archived.find(candidate => candidate.id === id)',
+  )
+  if (withArchiveSeam === copy) throw new Error('M13 seam: updateArchivedCard read→commit marker not found in src/board-core.ts')
+  const withHost = withArchiveSeam.replace('host: hostname(), acquiredAt: Date.now()', "host: 'test-host-a', acquiredAt: Date.now()")
+  if (withHost === withArchiveSeam) throw new Error('M13 seam: lock identity marker not found in src/board-core.ts')
   copy = withHost.replace('const BOARD_LOCK_HEARTBEAT_MS = 2_000', 'const BOARD_LOCK_HEARTBEAT_MS = 3_600_000')
   if (copy === withHost) throw new Error('M13 seam: heartbeat marker not found in src/board-core.ts')
   const path = join(dir, 'board-core.ts')
@@ -483,6 +488,74 @@ test('a cross-host lock takeover makes the stale writer abort without a lost upd
     releasePause()
     await staleWrite.catch(() => {})
     delete globalThis.__kanbanFencePause
+    await rm(ws, { recursive: true, force: true })
+    await rm(moduleDir, { recursive: true, force: true })
+  }
+})
+
+/**
+ * The same deterministic two-writer race as M13, on the archive commit path:
+ * `updateArchivedCard` pauses after reading the archive and before its rename.
+ * Writer A (test copy, a foreign host) loses its lease to writer B (the
+ * shipping module); A must abort at the fence instead of renaming its stale
+ * archive snapshot over B's archive edit.
+ */
+test('a cross-host lock takeover makes the stale archive writer abort without a lost archive update', async () => {
+  const ws = await freshWorkspace()
+  const moduleDir = await mkdtemp(join(tmpdir(), 'kanban-fence-archive-module-'))
+  const pausedCore = await pausedBoardCoreOnHostA(moduleDir)
+  await seedArchive(ws, [
+    archivedCard('card-a', { summary: 'A 的旧 summary' }),
+    archivedCard('card-b', { summary: 'B 的旧 summary' }),
+  ])
+  const lock = join(ws, 'KANBAN.json.lock')
+  let signalPaused
+  const paused = new Promise(resolve => { signalPaused = resolve })
+  let releasePause
+  const gate = new Promise(resolve => { releasePause = resolve })
+  globalThis.__kanbanArchiveFencePause = async () => {
+    signalPaused()
+    await gate
+  }
+  // Writer A (test copy, a foreign host): reads the archive, then pauses before commit.
+  const staleWrite = pausedCore.mod.updateArchivedCard(ws, 'card-a', { summary: 'A 的过期写入' })
+  try {
+    await paused
+    // Simulate A's cross-host lease expiring while it is suspended: its
+    // heartbeat is disabled in the copy, so backdate the lock past 120 s.
+    const stale = new Date(Date.now() - 121_000)
+    await utimes(lock, stale, stale)
+    // Writer B (the shipping module, same host as the test) edits the SAME
+    // archive document and legitimately takes over the lock.
+    await updateArchivedCard(ws, 'card-b', { summary: 'B 的新写入' })
+    releasePause()
+    const outcome = await staleWrite.then(
+      value => ({ value, error: undefined }),
+      error => ({ value: undefined, error }),
+    )
+    const raw = await readArchiveFile(ws)
+    assert.equal(
+      raw.archived.find(card => card.id === 'card-b')?.summary,
+      'B 的新写入',
+      'a newer archive edit must survive: the stale archive writer must abort instead of overwriting (lost update)',
+    )
+    assert.equal(outcome.error?.name, 'BoardLockStolenError', 'the stale archive writer must abort with BoardLockStolenError')
+    assert.match(String(outcome.error?.message), /taken over before this write committed/)
+    assert.equal(
+      raw.archived.find(card => card.id === 'card-a')?.summary,
+      'A 的旧 summary',
+      'the stale archive writer must not apply its edit after losing the lock',
+    )
+    assert.deepEqual(
+      (await readdir(join(ws, '.agents', 'notes'))).filter(name => name.endsWith('.tmp')),
+      [],
+      'an aborted archive commit must clean up its temp file',
+    )
+    await assert.rejects(() => stat(lock), /ENOENT/)
+  } finally {
+    releasePause()
+    await staleWrite.catch(() => {})
+    delete globalThis.__kanbanArchiveFencePause
     await rm(ws, { recursive: true, force: true })
     await rm(moduleDir, { recursive: true, force: true })
   }
